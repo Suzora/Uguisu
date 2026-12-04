@@ -40,6 +40,8 @@ numbers.
 | 0.3.0 | The code under this number; no image was published. |
 | 0.4.0 | First published container image (`ghcr.io/suzora/uguisu`), x86-64 and ARM64. |
 | 0.5.0 | Next release: archive format 5 (names for people), the best offered file, copies of the database on demand and at the stop, forms over plain `http`, fixes from the first test on a real machine. |
+| 0.6.0 | Only if the interface review (4.2) changes the archive, the addresses, the command line or the webhook documents: the release that carries those changes before they are frozen. |
+| 1.0.0 | Interface frozen, every item of section 4 done or struck. |
 
 ## 3. What is done
 
@@ -203,33 +205,97 @@ The promise "readable without Uguisu" is made good and tested.
 
 ## 4. The way to 1.0
 
-Open, in the order they are expected to be done. Items marked for a person need hardware, apps or
-eyes that automated tests do not have.
+Open work, in stages. Within a stage the items are in the order they are expected to be done;
+stage 4.3 runs alongside the others. Items marked for a person need hardware, apps or eyes that
+automated tests do not have; for those, the preparation is done here and the person only carries
+the check out.
 
-- [ ] Final logo and icons. The current logo is provisional.
+### 4.1 Release 0.5.0
+
+Everything for 0.5.0 is merged; what is left is the release itself and what can only be checked
+on a published image.
+
+- [ ] Merge the waiting dependency updates (anyhow, jiff, clap; CI is green).
+- [ ] Tidy `CHANGELOG.md`: the "Unreleased" section has "Added" and "Changed" twice; merge them
+      and give format 5 its own "Upgrading" part, as 0.4.0 has.
+- [ ] Version 0.5.0: version in `Cargo.toml`, changelog section, tag `v0.5.0`. The release
+      workflow publishes the image and the GitHub release.
 - [~] Provenance and SBOM for released images, attached to the image in the registry. (A
       signature was considered and dropped.) Checked in the registry for 0.4.0: the provenance
       is complete; the SBOM listed only the base image's packages. From 0.5 the Rust libraries
-      are embedded in the program for the SBOM to read; to be checked again at that release.
-      Built from `main` outside GitHub Actions (2026-11-23, `docker buildx`, `--sbom=true`): the
-      SBOMs in `linux_amd64/` and `linux_arm64/` each list 239 Rust libraries, `tokio` among
-      them, and the ARM64 binary is an aarch64 executable. Not yet run on real ARM hardware.
-- [ ] Add the data directory of 0.5.0 to the upgrade test fixtures after the release.
+      are embedded in the program for the SBOM to read. Built from `main` outside GitHub
+      Actions (2026-11-23, `docker buildx`, `--sbom=true`): the SBOMs in `linux_amd64/` and
+      `linux_arm64/` each list 239 Rust libraries, `tokio` among them, and the ARM64 binary is
+      an aarch64 executable. Done when the SBOMs of the published 0.5.0 image list the Rust
+      libraries for both architectures.
+- [ ] Add the data directory of 0.5.0 to the upgrade test fixtures.
+- [ ] Upgrade the maintainer's instance to 0.5.0 with the published image (format 5 move on the
+      real archive). This starts the four weeks of 4.4.
+
+### 4.2 Settle the interface, then freeze it
+
+From 1.0 on, the archive, the feed and media addresses, the command line with its environment
+variables and the webhook documents are a promise (`CONTRIBUTING.md`, "Versions"). Anything that
+should still change has to change before that.
+
+- [ ] Review the interface as a whole and write down what 1.0 promises: `docs/ARCHIVE.md`
+      against what the code writes, the address scheme of feeds, media files, earlier versions
+      and the combined feed (including `?limit=N`), every command and its exit codes, every
+      environment variable, the fields of the webhook documents. Each finding is either fixed
+      or recorded as deliberate.
+- [ ] Decide on publishing very large feeds in pages (RFC 5005) before the freeze: either fix
+      now the address the later pages would have, so that paging can come in a 1.x version
+      without breaking anything, or strike the item. Input: the app checks in 4.3.
+- [ ] A test that holds the format: a small archive written by the current code is compared
+      with a stored copy of its layout and JSON fields, so that an unintended change of the
+      archive format fails CI instead of slipping through.
+- [ ] Document the webhook documents as part of the interface (fields, examples), as
+      `docs/ARCHIVE.md` does for the archive.
+- [ ] Archive format and feed addresses are frozen: `docs/ARCHIVE.md` and `CONTRIBUTING.md` say
+      so, and later versions read 1.0 archives.
+
+If this stage changes the archive, an address, the command line or the webhook documents, it
+goes out as 0.6.0 and the four weeks of 4.4 start again from that release.
+
+### 4.3 Checks by a person
+
+These can start as soon as 0.5.0 is published.
+
+- [ ] Write the test protocols (`docs/MANUAL-TESTS.md`): for each check the steps, what counts
+      as passed, and a table to fill in. For apps: subscribe with the token address, number of
+      episodes, playing and seeking (range requests), images, chapters and transcripts, removed
+      episodes, the combined feed, `?limit=N`, an update after a new episode.
 - [ ] Compatibility check with real apps – AntennaPod, PinePods, Apple Podcasts, Pocket Casts,
-      gPodder – documented as a table. Not checked with any app so far. (Needs a person with the apps.)
-- [ ] Run the image on real ARM hardware (Raspberry Pi, ARM NAS or Apple Silicon); so far the
-      ARM image is only started under emulation. (Needs a person with the hardware.)
+      gPodder – recorded in the table. Not checked with any app so far. (Needs a person with the
+      apps.)
+- [ ] Run the image on real ARM hardware (Raspberry Pi, ARM NAS or Apple Silicon): start, add a
+      podcast, `verify`, stop and start; so far the ARM image is only started under emulation.
+      (Needs a person with the hardware.)
 - [ ] Test with a real screen reader (NVDA, VoiceOver, TalkBack) and on real phones. (Needs a
       person.)
-- [ ] Very large feeds, continued: publish in pages (RFC 5005) – only if an app turns out to
-      need it.
-- [!] Podcast Index search. Needs an API key; registration is closed at the moment.
-- [ ] Archive format and feed addresses are frozen. Later versions read 1.0 archives.
+
+### 4.4 Endurance and release
+
 - [ ] A real instance runs for four weeks without data loss and without an open critical bug.
-      Candidate: the maintainer's instance, counted from its upgrade to 0.5.0.
+      The maintainer's instance, counted from its upgrade to 0.5.0 (or 0.6.0, see 4.2).
+      "Critical" means: data lost or damaged, a security problem, or the instance unusable.
+      Checked once a week: status page without failed verifications, a fresh database copy in
+      `backups/`, no unexplained errors in the log.
+- [ ] At the end of the four weeks, on a copy of that instance: delete the database, run
+      `uguisu reindex`, and compare the published feeds with the originals.
+- [ ] Version 1.0.0: changelog with upgrade notes, fixture for the upgrade test.
+
+### Waiting for something from outside
+
+- [!] Final logo and icons (`logo.webp`, `icon.webp`, `favicon.png`, the README). Deferred
+      until the maintainer supplies the icon (2026-12-04); no work on logo or icons until then.
+      The current logo stays provisional. When the icon arrives: replace the three files, check
+      the favicon sizes and both colour schemes.
+- [!] Podcast Index search. Needs an API key; registration is closed at the moment.
 
 Uguisu is "finished" (1.0) when every item of this section is done or deliberately struck from
-this plan, and the reindex test passes.
+this plan, and the reindex test passes. The two waiting items count too: 1.0 waits for the icon
+unless it is struck from this list.
 
 ## 5. After 1.0
 
