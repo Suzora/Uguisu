@@ -39,7 +39,7 @@ numbers.
 | --- | --- |
 | 0.3.0 | The code under this number; no image was published. |
 | 0.4.0 | First published container image (`ghcr.io/suzora/uguisu`), x86-64 and ARM64. |
-| 0.5.0 | Next release: archive format 5 (names for people), the best offered file, copies of the database on demand and at the stop, forms over plain `http`, fixes from the first test on a real machine. |
+| 0.5.0 | Released 2026-12-04: archive format 5 (names for people), the best offered file, copies of the database on demand and at the stop, forms over plain `http`, fixes from the first test on a real machine. |
 | 0.6.0 | Only if the interface review (4.2) changes the archive, the addresses, the command line or the webhook documents: the release that carries those changes before they are frozen. |
 | 1.0.0 | Interface frozen, every item of section 4 done or struck. |
 
@@ -199,7 +199,7 @@ The promise "readable without Uguisu" is made good and tested.
       before the move put back is brought along.
 - [x] Migrations are tested from every released version: a real data directory written by
       each release is kept as a test fixture and must open, verify, publish and reindex with
-      the current code. So far: 0.3.0 and 0.4.0.
+      the current code. So far: 0.3.0, 0.4.0 and 0.5.0.
 - [x] Complete documentation: installation, operation, archive format, FAQ, legal notes.
 - [x] `CHANGELOG.md`, `CONTRIBUTING.md`, versioning rules (SemVer).
 
@@ -218,17 +218,22 @@ on a published image.
 - [x] Merge the waiting dependency updates (anyhow, jiff, clap).
 - [x] Tidy `CHANGELOG.md`: the "Unreleased" section had "Added" and "Changed" twice; merged them,
       and format 5 got its own "Upgrading" part, as 0.4.0 has.
-- [~] Version 0.5.0: version in `Cargo.toml`, changelog section, tag `v0.5.0`. The release
-      workflow publishes the image and the GitHub release.
+- [x] Version 0.5.0: version in `Cargo.toml`, changelog section, tag `v0.5.0`. Released
+      2026-12-04; the release workflow published the image and the GitHub release.
 - [~] Provenance and SBOM for released images, attached to the image in the registry. (A
       signature was considered and dropped.) Checked in the registry for 0.4.0: the provenance
       is complete; the SBOM listed only the base image's packages. From 0.5 the Rust libraries
       are embedded in the program for the SBOM to read. Built from `main` outside GitHub
       Actions (2026-11-23, `docker buildx`, `--sbom=true`): the SBOMs in `linux_amd64/` and
       `linux_arm64/` each list 239 Rust libraries, `tokio` among them, and the ARM64 binary is
-      an aarch64 executable. Done when the SBOMs of the published 0.5.0 image list the Rust
-      libraries for both architectures.
-- [ ] Add the data directory of 0.5.0 to the upgrade test fixtures.
+      an aarch64 executable. Released 0.5.0 (2026-12-04): the registry holds an attestation
+      manifest for each of `linux/amd64` and `linux/arm64`, and the release workflow's own SBOM
+      check counted 239 Rust libraries, `tokio` among them. The attached SBOMs themselves could
+      not be read from the development environment (its network refuses the registry's blob
+      host). Done when they are read once and list the Rust libraries for both architectures:
+      `docker buildx imagetools inspect ghcr.io/suzora/uguisu:0.5.0 --format '{{json .SBOM}}'`.
+- [x] Add the data directory of 0.5.0 to the upgrade test fixtures. Written by the 0.5.0
+      program already in format 5; the upgrade test leaves it in place and checks it all the same.
 - [ ] Upgrade the maintainer's instance to 0.5.0 with the published image (format 5 move on the
       real archive). This starts the four weeks of 4.4.
 
