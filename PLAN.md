@@ -215,10 +215,10 @@ the check out.
 Everything for 0.5.0 is merged; what is left is the release itself and what can only be checked
 on a published image.
 
-- [ ] Merge the waiting dependency updates (anyhow, jiff, clap; CI is green).
-- [ ] Tidy `CHANGELOG.md`: the "Unreleased" section has "Added" and "Changed" twice; merge them
-      and give format 5 its own "Upgrading" part, as 0.4.0 has.
-- [ ] Version 0.5.0: version in `Cargo.toml`, changelog section, tag `v0.5.0`. The release
+- [x] Merge the waiting dependency updates (anyhow, jiff, clap).
+- [x] Tidy `CHANGELOG.md`: the "Unreleased" section had "Added" and "Changed" twice; merged them,
+      and format 5 got its own "Upgrading" part, as 0.4.0 has.
+- [~] Version 0.5.0: version in `Cargo.toml`, changelog section, tag `v0.5.0`. The release
       workflow publishes the image and the GitHub release.
 - [~] Provenance and SBOM for released images, attached to the image in the registry. (A
       signature was considered and dropped.) Checked in the registry for 0.4.0: the provenance

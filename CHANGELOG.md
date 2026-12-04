@@ -5,6 +5,13 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.5.0
+
+The archive is now named for people (archive format 5). **Back up the data directory before
+upgrading**: the archive is moved at the first start, and 0.4.0 cannot open it afterwards.
+
 ### Added
 
 - `uguisu backup` writes a copy of the database to `backups/` on demand, also while the server
@@ -14,6 +21,8 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
   Media RSS `media:content`, several Atom enclosures), the best one of the same kind is
   archived and published: the highest bitrate, or failing that the largest file. Audio stays
   audio. Episodes already archived are not fetched again because of this.
+- The operations guide shows how to send notifications to ntfy as readable messages, using
+  ntfy's templates instead of an adapter.
 
 ### Changed
 
@@ -23,15 +32,14 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
   time and title (`2024-10-23 22.07 - Trailer.mp3`), so that they sort in order. Everything else
   about an episode is in `metadata/<episode>/`. Titles keep their spelling; only characters that
   file systems or network shares forbid are left out.
-  - An existing archive is moved once, at the first start of this version, before the web
-    interface answers. Files are renamed, not copied. The published feeds keep their addresses.
-  - **This step cannot be undone by an older version**: 0.4.0 refuses to open a format 5
-    archive. Back up the data directory before upgrading.
-
-### Added
-
-- The operations guide shows how to send notifications to ntfy as readable messages, using
-  ntfy's templates instead of an adapter.
+- The episode page names the kinds of files in words ("Transcript", "Episode image") instead of
+  internal labels, and a test notification that fails is shown as an error.
+- Of several transcripts of an episode, the search indexes the one in the cleanest format
+  (JSON, then WebVTT, then SubRip) instead of the first one listed, so that speaker names and
+  time codes of a web-page transcript do not end up as search words.
+- The `url` library is updated because of a security advisory: its function `Url::origin()`
+  could crash the program on a prepared address. Neither Uguisu nor the libraries through
+  which it uses `url` call that function, so 0.4.0 is not known to be affected.
 
 ### Fixed
 
@@ -54,16 +62,12 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
   where the SBOM takes it from. The two extra scans of 0.4.0, which found no Rust libraries
   and made the SBOM 42 MB large, are gone.
 
-### Changed
+### Upgrading
 
-- The episode page names the kinds of files in words ("Transcript", "Episode image") instead of
-  internal labels, and a test notification that fails is shown as an error.
-- Of several transcripts of an episode, the search indexes the one in the cleanest format
-  (JSON, then WebVTT, then SubRip) instead of the first one listed, so that speaker names and
-  time codes of a web-page transcript do not end up as search words.
-- The `url` library is updated because of a security advisory: its function `Url::origin()`
-  could crash the program on a prepared address. Neither Uguisu nor the libraries through
-  which it uses `url` call that function, so 0.4.0 is not known to be affected.
+- An existing archive is moved once, at the first start of this version, before the web
+  interface answers. Files are renamed, not copied. The published feeds keep their addresses.
+- **This step cannot be undone by an older version**: 0.4.0 refuses to open a format 5
+  archive. Back up the data directory before upgrading.
 
 ## 0.4.0
 
