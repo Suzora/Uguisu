@@ -5,7 +5,16 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
-Nothing yet.
+### Added
+
+- The status page is live: it renews itself every three seconds and shows the running downloads
+  with how far each has come, and the latest log lines of Uguisu (info and above, up to 100,
+  newest first). The log lines are kept in memory since the start, independent of `RUST_LOG`.
+
+### Fixed
+
+- Three log messages could contain the user name and password of a feed address: a feed that
+  could not be added, a failed import and a failed attachment download. They are now left out.
 
 ## 0.6.1
 

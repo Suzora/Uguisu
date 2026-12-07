@@ -169,6 +169,7 @@ pub fn router(state: AppState) -> Router {
         .route("/logout", post(logout))
         .route("/find", get(find))
         .route("/status", get(status_page))
+        .route("/status/live", get(status_live))
         .route("/status/retry", post(retry_all))
         .route(
             "/podcasts/{id}/episodes/{episode_id}/retry",
@@ -581,19 +582,34 @@ async fn start_session(state: &AppState, headers: &HeaderMap) -> AppResult {
         .into_response())
 }
 
+/// How many log lines the status page shows.
+const STATUS_LOG_LINES: usize = 100;
+
 /// What the archive is doing and what needs attention.
 async fn status_page(State(state): State<AppState>) -> AppResult {
+    status_view(&state, ui::status_page).await
+}
+
+/// The part of the status page that renews itself.
+async fn status_live(State(state): State<AppState>) -> AppResult {
+    status_view(&state, ui::status_live).await
+}
+
+async fn status_view(state: &AppState, view: fn(&ui::StatusReport) -> Markup) -> AppResult {
     let app = &state.app;
     let podcasts = app.podcasts().await?;
     let stats = app.stats().await?;
     let problems = app.download_problems(200).await?;
     let damaged = app.damaged_files(200).await?;
-    Ok(page(ui::status_page(&ui::StatusReport {
+    let downloads = app.active_downloads();
+    let log = crate::logbook::LOGBOOK.latest(STATUS_LOG_LINES);
+    Ok(page(view(&ui::StatusReport {
         podcasts: &podcasts,
         stats: &stats,
         problems: &problems,
         damaged: &damaged,
-        downloading: app.downloading().len(),
+        downloads: &downloads,
+        log: &log,
         free_space: app.free_space(),
         reserve: app.space_reserve(),
     }))
@@ -896,7 +912,7 @@ async fn add_podcast(State(state): State<AppState>, Form(form): Form<AddForm>) -
     match added {
         Ok(id) => Ok(see_other(&format!("/podcasts/{id}"))),
         Err(e) => {
-            tracing::info!("cannot add {}: {e:#}", form.url);
+            tracing::info!("cannot add {}: {e:#}", uguisu_core::http::redact(&form.url));
             let message = format!("{e:#}");
             Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -2408,6 +2424,83 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let response = send(Request::post("/status/retry")).await.unwrap();
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn the_live_status_renews_itself_for_signed_in_users_only() {
+        let (data, router, _) = archive().await;
+        let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(data.path()))
+            .await
+            .unwrap();
+        crate::logbook::LOGBOOK.push(
+            tracing::Level::WARN,
+            "a line for the live status from https://ann:pw@example.org/feed",
+        );
+
+        // Without a session the poll is told to go to the sign-in page.
+        let refused = router
+            .clone()
+            .oneshot(
+                Request::get("/status/live")
+                    .header("hx-request", "true")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert!(refused.headers().contains_key("hx-redirect"));
+
+        let session = crate::auth::create_session(app.pool()).await.unwrap();
+        let live = |uri: &'static str| {
+            router.clone().oneshot(
+                Request::get(uri)
+                    .header(header::COOKIE, format!("uguisu_session={session}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let fragment = body_text(live("/status/live").await.unwrap()).await;
+        assert!(fragment.starts_with(r#"<div id="live" hx-get="/status/live""#));
+        assert!(!fragment.contains("<html"), "only the fragment is sent");
+        assert!(fragment.contains("a line for the live status from https://example.org/feed"));
+        assert!(!fragment.contains("ann:pw"));
+        assert!(fragment.contains("Nothing is being downloaded at the moment."));
+
+        // The whole page carries the fragment, with the retry form outside of it.
+        let page = body_text(live("/status").await.unwrap()).await;
+        assert!(page.contains(r#"<div id="live""#));
+    }
+
+    #[test]
+    fn running_downloads_show_how_far_they_are() {
+        let download = |received, total| uguisu_core::service::ActiveDownload {
+            episode_id: 7,
+            podcast_id: 3,
+            title: "<Folge> 7".into(),
+            podcast: "Author - Title".into(),
+            received,
+            total,
+            started_at: 0,
+        };
+        let downloads = [download(5 << 20, Some(10 << 20)), download(1 << 20, None)];
+        let stats = uguisu_core::model::Stats::default();
+        let html = ui::status_live(&ui::StatusReport {
+            podcasts: &[],
+            stats: &stats,
+            problems: &[],
+            damaged: &[],
+            downloads: &downloads,
+            log: &[],
+            free_space: None,
+            reserve: 0,
+        })
+        .into_string();
+        assert!(html.contains(r#"<progress max="10485760" value="5242880">"#));
+        assert!(html.contains("5.0 MB of 10 MB"), "{html}");
+        // Without a known size there is no bar, only what has arrived.
+        assert_eq!(html.matches("<progress").count(), 1);
+        assert!(html.contains("&lt;Folge&gt; 7") && html.contains("/podcasts/3/episodes/7"));
     }
 
     /// A password set with an earlier version of the hashing library still opens the door.

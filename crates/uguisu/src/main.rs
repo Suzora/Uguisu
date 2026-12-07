@@ -2,6 +2,7 @@
 
 mod auth;
 mod i18n;
+mod logbook;
 mod oidc;
 mod ui;
 mod web;
@@ -167,14 +168,21 @@ fn main() -> ExitCode {
 
 async fn start() -> ExitCode {
     // Logs go to stderr so that command output on stdout stays clean.
-    tracing_subscriber::fmt()
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    let console = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
         // No colour codes in `docker logs` and log files.
         .with_ansi(std::io::stderr().is_terminal())
-        .with_env_filter(
+        .with_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,sqlx=warn".into()),
-        )
+        );
+    tracing_subscriber::registry()
+        .with(console)
+        // The latest lines for the status page, whatever `RUST_LOG` says.
+        .with(logbook::LogbookLayer(&logbook::LOGBOOK))
         .init();
     match run(Cli::parse()).await {
         Ok(code) => code,
