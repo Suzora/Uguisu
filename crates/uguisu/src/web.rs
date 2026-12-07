@@ -1563,6 +1563,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cancelled_sign_in_is_said_in_words() {
+        let provider = crate::oidc::tests::start_provider().await;
+        let (_data, router) = archive_with_provider(&provider).await;
+        let response = router
+            .oneshot(
+                Request::get("/login/oidc/callback?error=access_denied&state=x")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let page = body_text(response).await;
+        assert!(page.contains("The sign-in with Pocket ID was cancelled."));
+        assert!(page.contains(r#"name="password""#));
+    }
+
+    #[tokio::test]
     async fn a_provider_that_is_down_leaves_the_password() {
         let data = tempfile::tempdir().unwrap();
         let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(data.path()))

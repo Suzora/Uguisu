@@ -26,7 +26,8 @@ const LEEWAY: i64 = 60;
 /// Name of the cookie that ties a started sign-in to the browser that started it.
 pub const STATE_COOKIE: &str = "uguisu_oidc";
 
-#[derive(Debug, Clone)]
+/// No `Debug`: it holds the client secret.
+#[derive(Clone)]
 pub struct Config {
     /// Issuer as the provider names itself, e.g. `https://id.example.org`.
     pub issuer: String,
@@ -430,6 +431,10 @@ pub(crate) mod tests {
         pub sign_with_other_key: bool,
         /// Groups the userinfo endpoint answers with.
         pub userinfo_groups: Option<Vec<String>>,
+        /// `iss` in the token, if not the provider's own.
+        pub token_issuer: Option<String>,
+        /// The issuer the discovery document names, if not the provider's own.
+        pub discovery_issuer: Option<String>,
     }
 
     impl Default for Issue {
@@ -441,6 +446,8 @@ pub(crate) mod tests {
                 expires_in: 300,
                 sign_with_other_key: false,
                 userinfo_groups: None,
+                token_issuer: None,
+                discovery_issuer: None,
             }
         }
     }
@@ -509,8 +516,9 @@ pub(crate) mod tests {
                 .route(
                     "/.well-known/openid-configuration",
                     get(|State(p): State<Arc<Provider>>| async move {
+                        let issuer = p.issue.lock().unwrap().discovery_issuer.clone();
                         Json(serde_json::json!({
-                            "issuer": p.issuer,
+                            "issuer": issuer.unwrap_or_else(|| p.issuer.clone()),
                             "authorization_endpoint": format!("{}/authorize", p.issuer),
                             "token_endpoint": format!("{}/token", p.issuer),
                             "jwks_uri": format!("{}/jwks", p.issuer),
@@ -541,7 +549,8 @@ pub(crate) mod tests {
                             let issue = p.issue.lock().unwrap().clone();
                             let now = now_unix();
                             let mut claims = serde_json::json!({
-                                "iss": p.issuer, "sub": "owner", "aud": issue.audience,
+                                "iss": issue.token_issuer.unwrap_or_else(|| p.issuer.clone()),
+                                "sub": "owner", "aud": issue.audience,
                                 "exp": now + issue.expires_in, "iat": now,
                                 "nonce": issue.nonce.unwrap_or(nonce),
                             });
@@ -637,6 +646,13 @@ pub(crate) mod tests {
                     ..Issue::default()
                 },
             ),
+            (
+                "another issuer in the token",
+                Issue {
+                    token_issuer: Some("https://evil.example".into()),
+                    ..Issue::default()
+                },
+            ),
         ];
         for (case, issue) in cases {
             *provider.issue.lock().unwrap() = issue;
@@ -645,6 +661,41 @@ pub(crate) mod tests {
                 "{case}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_names_another_issuer_is_not_used() {
+        let provider = start_provider().await;
+        provider.issue.lock().unwrap().discovery_issuer = Some("https://evil.example".into());
+        let oidc = Oidc::new(config(&provider, None)).unwrap();
+        assert!(matches!(oidc.begin().await, Err(Failure::Unavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn only_rs256_signatures_are_accepted() {
+        let provider = start_provider().await;
+        let jwks: Jwks = reqwest::get(format!("{}/jwks", provider.issuer))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"iss":"x","sub":"owner"}"#);
+        // A real RS256 token as the reference that the keys work …
+        let good = provider.sign(&serde_json::json!({"sub": "owner"}), false);
+        assert!(verify_id_token(&good, &jwks).is_ok());
+        // … and tokens that ask for no signature or a shared secret.
+        for header in [r#"{"alg":"none"}"#, r#"{"alg":"HS256","kid":"test"}"#] {
+            let header = URL_SAFE_NO_PAD.encode(header);
+            for token in [
+                format!("{header}.{payload}."),
+                format!("{header}.{payload}.c2ln"),
+            ] {
+                assert!(verify_id_token(&token, &jwks).is_err(), "{token}");
+            }
+        }
+        // Not three parts.
+        assert!(verify_id_token("a.b", &jwks).is_err());
     }
 
     #[tokio::test]

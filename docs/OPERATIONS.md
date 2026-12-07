@@ -236,8 +236,16 @@ provider; the password keeps working, for when the provider is down.
 1. Register a client with the provider: a confidential client (with a secret), callback address
    `<UGUISU_BASE_URL>/login/oidc/callback`, scopes `openid profile email`, and `groups` if you
    want to limit who may sign in.
-2. Put the client secret into a file the container can read, for example
-   `/srv/uguisu/oidc-secret` with mode 600, and mount it read-only.
+2. Put the client secret into a file the container can read. The container runs as user
+   65532, so the file has to belong to it:
+
+   ```bash
+   sudo install -m 600 -o 65532 -g 65532 /dev/null /srv/uguisu/oidc-secret
+   # then write the secret into it, and mount it read-only (below)
+   ```
+
+   If Uguisu cannot read the file it does not start, and a container set to restart keeps
+   trying.
 3. Set:
 
 ```yaml
