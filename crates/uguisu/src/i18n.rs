@@ -122,6 +122,27 @@ const GERMAN: &[(&str, &str)] = &[
         "That password is not correct.",
         "Dieses Passwort ist nicht richtig.",
     ),
+    ("Sign in with {}", "Mit {} anmelden"),
+    (
+        "Or with the password of this instance:",
+        "Oder mit dem Passwort dieser Instanz:",
+    ),
+    (
+        "{} could not be reached. Sign in with the password instead.",
+        "{} ist nicht erreichbar. Melde dich stattdessen mit dem Passwort an.",
+    ),
+    (
+        "The sign-in with {} did not succeed. Please try again.",
+        "Die Anmeldung mit {} ist nicht gelungen. Bitte versuche es noch einmal.",
+    ),
+    (
+        "This account may not sign in here.",
+        "Dieses Konto darf sich hier nicht anmelden.",
+    ),
+    (
+        "The sign-in with {} was cancelled.",
+        "Die Anmeldung mit {} wurde abgebrochen.",
+    ),
     // History
     ("History of", "Verlauf von"),
     ("History", "Verlauf"),

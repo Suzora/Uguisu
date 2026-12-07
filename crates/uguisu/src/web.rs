@@ -31,6 +31,8 @@ pub struct AppState {
     login_guard: std::sync::Arc<std::sync::Mutex<LoginGuard>>,
     /// The language of the interface, read from the database at the first request.
     language: std::sync::Arc<std::sync::OnceLock<std::sync::Mutex<Lang>>>,
+    /// Signing in through an OpenID Connect provider, if set up.
+    pub oidc: Option<std::sync::Arc<crate::oidc::Oidc>>,
 }
 
 impl AppState {
@@ -40,8 +42,18 @@ impl AppState {
             base_url,
             login_guard: Default::default(),
             language: Default::default(),
+            oidc: None,
         }
     }
+
+    pub fn with_oidc(mut self, oidc: Option<crate::oidc::Oidc>) -> Self {
+        self.oidc = oidc.map(std::sync::Arc::new);
+        self
+    }
+}
+
+fn provider_name(state: &AppState) -> Option<&str> {
+    state.oidc.as_deref().map(crate::oidc::Oidc::name)
 }
 
 /// Slows down guessing the password. After a few wrong attempts in a row, the next attempt is
@@ -174,6 +186,8 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/{file}", get(asset))
         .route("/setup", get(setup_page).post(setup))
         .route("/login", get(login_page).post(login))
+        .route("/login/oidc", get(oidc_start))
+        .route("/login/oidc/callback", get(oidc_callback))
         // Feeds are text that shrinks to a fraction; media files are compressed already.
         .route(
             "/feed/{file}",
@@ -425,7 +439,7 @@ async fn login_page(State(state): State<AppState>) -> AppResult {
     if !auth::password_is_set(state.app.pool()).await? {
         return Ok(Redirect::to("/setup").into_response());
     }
-    Ok(page(ui::login_page(None)).into_response())
+    Ok(page(ui::login_page(None, provider_name(&state))).into_response())
 }
 
 async fn login(
@@ -441,7 +455,7 @@ async fn login(
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             [(axum::http::header::RETRY_AFTER, seconds.to_string())],
-            page(ui::login_page(Some(&message))),
+            page(ui::login_page(Some(&message), provider_name(&state))),
         )
             .into_response());
     }
@@ -454,9 +468,103 @@ async fn login(
     tokio::time::sleep(Duration::from_millis(800)).await;
     Ok((
         StatusCode::UNAUTHORIZED,
-        page(ui::login_page(Some(t("That password is not correct.")))),
+        page(ui::login_page(
+            Some(t("That password is not correct.")),
+            provider_name(&state),
+        )),
     )
         .into_response())
+}
+
+/// Sends the browser to the OpenID Connect provider.
+async fn oidc_start(State(state): State<AppState>, headers: HeaderMap) -> AppResult {
+    let Some(oidc) = state.oidc.clone() else {
+        return Err(AppError::NotFound);
+    };
+    match oidc.begin().await {
+        Ok((url, value)) => {
+            let secure = base_url(&state, &headers).starts_with("https://");
+            // Lax, not Strict: the provider sends the browser back with a top-level navigation.
+            let cookie = format!(
+                "{}={value}; Path=/login/oidc; HttpOnly; SameSite=Lax; Max-Age=600{}",
+                crate::oidc::STATE_COOKIE,
+                if secure { "; Secure" } else { "" }
+            );
+            Ok((
+                StatusCode::SEE_OTHER,
+                [(LOCATION, url), (SET_COOKIE, cookie)],
+            )
+                .into_response())
+        }
+        Err(failure) => Ok(oidc_failed(&state, failure)),
+    }
+}
+
+/// Where the provider sends the browser back to.
+async fn oidc_callback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(callback): Query<crate::oidc::Callback>,
+) -> AppResult {
+    let Some(oidc) = state.oidc.clone() else {
+        return Err(AppError::NotFound);
+    };
+    let cookie = auth::cookie(&headers, crate::oidc::STATE_COOKIE);
+    match oidc.finish(cookie.as_deref(), callback).await {
+        Ok(_) => {
+            tracing::info!(provider = %oidc.name(), "signed in through the provider");
+            let mut response = start_session(&state, &headers).await?;
+            response.headers_mut().append(
+                SET_COOKIE,
+                HeaderValue::from_str(&format!(
+                    "{}=; Path=/login/oidc; HttpOnly; SameSite=Lax; Max-Age=0",
+                    crate::oidc::STATE_COOKIE
+                ))
+                .expect("a valid header"),
+            );
+            Ok(response)
+        }
+        Err(failure) => Ok(oidc_failed(&state, failure)),
+    }
+}
+
+/// The sign-in page with a sentence about what went wrong; the password still works.
+fn oidc_failed(state: &AppState, failure: crate::oidc::Failure) -> Response {
+    use crate::oidc::Failure;
+    let name = provider_name(state).unwrap_or_default();
+    let (status, message) = match failure {
+        Failure::Unavailable(e) => {
+            tracing::warn!("the sign-in provider is not available: {e:#}");
+            (
+                StatusCode::BAD_GATEWAY,
+                t("{} could not be reached. Sign in with the password instead."),
+            )
+        }
+        Failure::Refused(e) => {
+            tracing::warn!("a sign-in through the provider was refused: {e:#}");
+            (
+                StatusCode::UNAUTHORIZED,
+                t("The sign-in with {} did not succeed. Please try again."),
+            )
+        }
+        Failure::NotAllowed => {
+            tracing::warn!("an account outside the allowed group tried to sign in");
+            (
+                StatusCode::FORBIDDEN,
+                t("This account may not sign in here."),
+            )
+        }
+        Failure::Cancelled => (
+            StatusCode::UNAUTHORIZED,
+            t("The sign-in with {} was cancelled."),
+        ),
+    };
+    let message = message.replace("{}", name);
+    (
+        status,
+        page(ui::login_page(Some(&message), provider_name(state))),
+    )
+        .into_response()
 }
 
 async fn start_session(state: &AppState, headers: &HeaderMap) -> AppResult {
@@ -1331,6 +1439,178 @@ mod tests {
         .unwrap();
         let router = router(AppState::new(app, Some("https://archive.example".into())));
         (data, router, "/feed/secret-token.xml".to_string())
+    }
+
+    /// A router like [`archive`]'s, with signing in through the test provider.
+    async fn archive_with_provider(
+        provider: &crate::oidc::tests::Provider,
+    ) -> (tempfile::TempDir, Router) {
+        let data = tempfile::tempdir().unwrap();
+        let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(data.path()))
+            .await
+            .unwrap();
+        crate::auth::set_password(app.pool(), "the password".into())
+            .await
+            .unwrap();
+        let oidc =
+            crate::oidc::Oidc::new(crate::oidc::tests::config(provider, Some("admins"))).unwrap();
+        let state =
+            AppState::new(app, Some("https://archive.example".into())).with_oidc(Some(oidc));
+        (data, router(state))
+    }
+
+    fn set_cookies(response: &Response) -> Vec<String> {
+        response
+            .headers()
+            .get_all(SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_string())
+            .collect()
+    }
+
+    async fn body_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn signing_in_through_a_provider() {
+        let provider = crate::oidc::tests::start_provider().await;
+        let (_data, router) = archive_with_provider(&provider).await;
+        let get = |uri: String, cookie: Option<String>| {
+            let mut request = Request::get(uri);
+            if let Some(cookie) = cookie {
+                request = request.header(header::COOKIE, cookie);
+            }
+            router.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+
+        // The sign-in page offers the provider, and the password as well.
+        let page = body_text(get("/login".into(), None).await.unwrap()).await;
+        assert!(page.contains(r#"href="/login/oidc""#) && page.contains("Sign in with Pocket ID"));
+        assert!(page.contains(r#"name="password""#));
+
+        // Off to the provider, with the state in a cookie for this browser.
+        let start = get("/login/oidc".into(), None).await.unwrap();
+        assert_eq!(start.status(), StatusCode::SEE_OTHER);
+        let cookies = set_cookies(&start);
+        assert!(cookies[0].contains("HttpOnly") && cookies[0].contains("SameSite=Lax"));
+        assert!(cookies[0].contains("Secure"));
+        let location = start.headers()[LOCATION].to_str().unwrap().to_string();
+        assert!(location.starts_with(&format!("{}/authorize?", provider.issuer)));
+        assert!(
+            location
+                .contains("redirect_uri=https%3A%2F%2Farchive.example%2Flogin%2Foidc%2Fcallback")
+        );
+        let (code, state) = provider.authorize(&location);
+        let callback = format!("/login/oidc/callback?code={code}&state={state}");
+
+        // Back without the cookie (another browser): refused, the password is offered.
+        let refused = get(callback.clone(), None).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert!(body_text(refused).await.contains(r#"name="password""#));
+
+        // That attempt used up the state; a fresh one with the cookie signs in.
+        let start = get("/login/oidc".into(), None).await.unwrap();
+        let state_cookie = set_cookies(&start)[0]
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let location = start.headers()[LOCATION].to_str().unwrap().to_string();
+        let (code, state) = provider.authorize(&location);
+        let signed_in = get(
+            format!("/login/oidc/callback?code={code}&state={state}"),
+            Some(state_cookie),
+        )
+        .await
+        .unwrap();
+        assert_eq!(signed_in.status(), StatusCode::SEE_OTHER);
+        assert_eq!(signed_in.headers()[LOCATION], "/");
+        let cookies = set_cookies(&signed_in);
+        let session = cookies
+            .iter()
+            .find(|c| c.starts_with("uguisu_session="))
+            .expect("a session")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.starts_with("uguisu_oidc=;") && c.contains("Max-Age=0"))
+        );
+        // The session opens the library.
+        let library = get("/".into(), Some(session)).await.unwrap();
+        assert_eq!(library.status(), StatusCode::OK);
+
+        // The password keeps working next to the provider.
+        let password = router
+            .clone()
+            .oneshot(
+                Request::post("/login")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::from("password=the+password"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(password.status(), StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_sign_in_is_said_in_words() {
+        let provider = crate::oidc::tests::start_provider().await;
+        let (_data, router) = archive_with_provider(&provider).await;
+        let response = router
+            .oneshot(
+                Request::get("/login/oidc/callback?error=access_denied&state=x")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let page = body_text(response).await;
+        assert!(page.contains("The sign-in with Pocket ID was cancelled."));
+        assert!(page.contains(r#"name="password""#));
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_is_down_leaves_the_password() {
+        let data = tempfile::tempdir().unwrap();
+        let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(data.path()))
+            .await
+            .unwrap();
+        let mut config =
+            crate::oidc::tests::config(&*crate::oidc::tests::start_provider().await, None);
+        config.issuer = "http://127.0.0.1:9".into();
+        let state = AppState::new(app, Some("https://archive.example".into()))
+            .with_oidc(Some(crate::oidc::Oidc::new(config).unwrap()));
+        let response = router(state)
+            .oneshot(Request::get("/login/oidc").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let page = body_text(response).await;
+        assert!(page.contains("could not be reached") && page.contains(r#"name="password""#));
+    }
+
+    #[tokio::test]
+    async fn without_a_provider_there_is_no_way_to_one() {
+        let (_data, router, _) = archive().await;
+        for uri in ["/login/oidc", "/login/oidc/callback?code=x&state=y"] {
+            let response = router
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
     }
 
     /// Over plain `http` (an address in the home network) browsers send no `Sec-Fetch-Site`,

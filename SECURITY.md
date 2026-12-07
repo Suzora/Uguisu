@@ -23,6 +23,11 @@ releases.
   random tokens of which only a hash is stored. State-changing requests are refused unless they
   come from the interface itself (`Sec-Fetch-Site` / `Origin`). Repeated wrong passwords are
   answered ever more slowly, up to a minute between attempts.
+- **Signing in through an OpenID Connect provider** (optional) uses the authorization code flow
+  with PKCE. A started sign-in is tied to the browser by a cookie, used once and forgotten
+  after ten minutes; at most 64 are kept. ID tokens are accepted only with an RS256 signature
+  by a key the provider publishes, for this client, unexpired and with the nonce of the
+  sign-in. The callback address comes from `UGUISU_BASE_URL`, never from the request.
 - **Published feeds and media** need no login, because podcast apps cannot log in. They are
   protected by a random 192-bit token in the address. Whoever knows a feed address can read that
   podcast's archive.

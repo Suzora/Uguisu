@@ -2,6 +2,7 @@
 
 mod auth;
 mod i18n;
+mod oidc;
 mod ui;
 mod web;
 
@@ -82,6 +83,28 @@ struct Cli {
     /// Allow fetching feeds and media from loopback and private addresses.
     #[arg(long, env = "UGUISU_ALLOW_PRIVATE_NETWORKS", global = true)]
     allow_private_networks: bool,
+
+    /// Sign in through this OpenID Connect provider as well, e.g. `https://id.example.org`
+    /// (Pocket ID, Authelia, Keycloak, ...). Needs `UGUISU_BASE_URL`, a client ID and a file
+    /// with the client secret. The password keeps working.
+    #[arg(long, env = "UGUISU_OIDC_ISSUER", global = true)]
+    oidc_issuer: Option<String>,
+
+    /// Client ID registered with the provider.
+    #[arg(long, env = "UGUISU_OIDC_CLIENT_ID", global = true)]
+    oidc_client_id: Option<String>,
+
+    /// File holding the client secret, for example a Docker secret.
+    #[arg(long, env = "UGUISU_OIDC_CLIENT_SECRET_FILE", global = true)]
+    oidc_client_secret_file: Option<PathBuf>,
+
+    /// Only accounts in this group of the provider may sign in (read from the `groups` claim).
+    #[arg(long, env = "UGUISU_OIDC_GROUP", global = true)]
+    oidc_group: Option<String>,
+
+    /// Name of the provider on the sign-in button. Default: the provider's host name.
+    #[arg(long, env = "UGUISU_OIDC_NAME", global = true)]
+    oidc_name: Option<String>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -197,6 +220,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         }
     })?;
 
+    // Checked before the server starts: a half set-up sign-in is a mistake, not a fallback.
+    let oidc = match cli.command {
+        None | Some(Command::Serve) => oidc_from(&cli)?,
+        Some(_) => None,
+    };
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => {
             // Before anything else writes: an upgrade may move files.
@@ -210,7 +238,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 .base_url
                 .map(|u| u.trim_end_matches('/').to_string())
                 .filter(|u| !u.is_empty());
-            let router = web::router(web::AppState::new(app, base_url));
+            let router = web::router(web::AppState::new(app, base_url).with_oidc(oidc));
             let listener = tokio::net::TcpListener::bind(cli.listen)
                 .await
                 .with_context(|| format!("cannot listen on {}", cli.listen))?;
@@ -377,4 +405,58 @@ async fn shutdown_signal() {
         _ = terminate => {}
     }
     tracing::info!("shutting down");
+}
+
+/// The OpenID Connect sign-in, if it is set up; an error if it is set up only in part.
+fn oidc_from(cli: &Cli) -> Result<Option<oidc::Oidc>> {
+    let (issuer, client_id, secret_file) = match (
+        &cli.oidc_issuer,
+        &cli.oidc_client_id,
+        &cli.oidc_client_secret_file,
+    ) {
+        (None, None, None) => return Ok(None),
+        (Some(issuer), Some(client_id), Some(secret_file)) => (issuer, client_id, secret_file),
+        _ => anyhow::bail!(
+            "UGUISU_OIDC_ISSUER, UGUISU_OIDC_CLIENT_ID and UGUISU_OIDC_CLIENT_SECRET_FILE are \
+             needed together"
+        ),
+    };
+    let base_url = cli
+        .base_url
+        .as_deref()
+        .map(|u| u.trim_end_matches('/'))
+        .filter(|u| !u.is_empty())
+        .context(
+            "signing in through a provider needs UGUISU_BASE_URL: the address the \
+                  provider sends the browser back to is built from it",
+        )?;
+    let issuer_url = reqwest::Url::parse(issuer).context("UGUISU_OIDC_ISSUER is not an address")?;
+    anyhow::ensure!(
+        issuer_url.scheme() == "https",
+        "UGUISU_OIDC_ISSUER must be an https address"
+    );
+    let client_secret = std::fs::read_to_string(secret_file)
+        .with_context(|| format!("cannot read {}", secret_file.display()))?
+        .trim()
+        .to_string();
+    anyhow::ensure!(
+        !client_secret.is_empty(),
+        "{} is empty",
+        secret_file.display()
+    );
+    let name = cli
+        .oidc_name
+        .clone()
+        .or_else(|| issuer_url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "OpenID Connect".to_string());
+    let oidc = oidc::Oidc::new(oidc::Config {
+        issuer: issuer.trim_end_matches('/').to_string(),
+        client_id: client_id.clone(),
+        client_secret,
+        group: cli.oidc_group.clone().filter(|g| !g.is_empty()),
+        name,
+        redirect_uri: format!("{base_url}/login/oidc/callback"),
+    })?;
+    tracing::info!(provider = %oidc.name(), "signing in through a provider is set up");
+    Ok(Some(oidc))
 }

@@ -5,6 +5,14 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+### Added
+
+- Signing in through an OpenID Connect provider such as Pocket ID, besides the password:
+  `UGUISU_OIDC_ISSUER`, `UGUISU_OIDC_CLIENT_ID`, `UGUISU_OIDC_CLIENT_SECRET_FILE`, optionally
+  `UGUISU_OIDC_GROUP` to admit only one group and `UGUISU_OIDC_NAME` for the button. Needs
+  `UGUISU_BASE_URL`. The password keeps working, also while the provider is down. No new
+  library: tokens are checked with `ring`, which Uguisu already uses for TLS.
+
 ### Fixed
 
 - `serde_json` is updated to 1.0.157 because of two security advisories. One of them
