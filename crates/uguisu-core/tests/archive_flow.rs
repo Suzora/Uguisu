@@ -2175,9 +2175,12 @@ async fn archives_of_released_versions_are_upgraded() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     versions.sort();
-    assert_eq!(versions, ["0.3.0", "0.4.0"]);
+    assert_eq!(versions, ["0.3.0", "0.4.0", "0.5.0"]);
 
     for version in versions {
+        // Versions before 0.5.0 wrote the layout of formats 1 to 4, which is moved on upgrade.
+        let old_layout = version.as_str() < "0.5.0";
+        let moved = if old_layout { 2 } else { 0 };
         let data = tempfile::tempdir().unwrap();
         copy_directory(&fixtures.join(&version), data.path());
         let config = || {
@@ -2225,14 +2228,17 @@ async fn archives_of_released_versions_are_upgraded() {
         // An earlier run of the move to named directories stopped after renaming the podcast's
         // directory, before anything was recorded.
         let archive = data.path().join("archive");
-        std::fs::rename(
-            archive.join("fixture-cast-1e062c34"),
-            archive.join("Fixture Author - Fixture Cast"),
-        )
-        .unwrap();
+        if old_layout {
+            std::fs::rename(
+                archive.join("fixture-cast-1e062c34"),
+                archive.join("Fixture Author - Fixture Cast"),
+            )
+            .unwrap();
+        }
 
-        // The move to named directories (format 5) finishes the job.
-        assert_eq!(uguisu.upgrade_archive().await.unwrap(), 2, "{version}");
+        // The move to named directories (format 5) finishes the job; an archive written in
+        // format 5 is left as it is.
+        assert_eq!(uguisu.upgrade_archive().await.unwrap(), moved, "{version}");
         let podcast_dir = archive.join("Fixture Author - Fixture Cast");
         let listed = |dir: &str| -> Vec<String> {
             let mut names: Vec<String> = std::fs::read_dir(podcast_dir.join(dir))
@@ -2313,7 +2319,7 @@ async fn archives_of_released_versions_are_upgraded() {
         )
         .unwrap();
         let uguisu = Uguisu::open(config()).await.unwrap();
-        assert_eq!(uguisu.upgrade_archive().await.unwrap(), 2, "{version}");
+        assert_eq!(uguisu.upgrade_archive().await.unwrap(), moved, "{version}");
         assert_eq!(uguisu.verify().await.unwrap().ok, 3, "{version}");
         assert_eq!(uguisu.download_pending().await.unwrap(), 0, "{version}");
         let podcast = uguisu.podcast(podcast_id).await.unwrap().unwrap();
