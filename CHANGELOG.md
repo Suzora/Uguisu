@@ -5,6 +5,18 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.6.0
+
+Signing in through an OpenID Connect provider such as Pocket ID, and a security update.
+
+### Upgrading
+
+Nothing to do: the archive, the addresses of feeds and media and the database stay as they are.
+To sign in through a provider, see "Signing in through a provider" in the operations guide; it
+needs `UGUISU_BASE_URL`.
+
 ### Added
 
 - Signing in through an OpenID Connect provider such as Pocket ID, besides the password:
