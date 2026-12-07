@@ -24,6 +24,9 @@ fn serve(data: &Path, settings: &[(&str, &str)]) -> (bool, String) {
     )
 }
 
+/// A name, the settings, and what the error has to say.
+type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+
 #[test]
 fn a_wrong_setup_stops_the_start() {
     let data = tempfile::tempdir().unwrap();
@@ -38,7 +41,7 @@ fn a_wrong_setup_stops_the_start() {
     let client = ("UGUISU_OIDC_CLIENT_ID", "uguisu");
     let file = ("UGUISU_OIDC_CLIENT_SECRET_FILE", secret);
 
-    let cases: Vec<(&str, Vec<(&str, &str)>, &str)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "two of three",
             vec![base, issuer, client],
