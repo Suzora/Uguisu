@@ -774,6 +774,7 @@ pub fn add_page(error: Option<&str>, url: &str, only_new: bool) -> Markup {
                     form.inline method="post" action="/podcasts" {
                         input type="text" name="url" value=(url) placeholder="https://example.org/feed.xml" required inputmode="url";
                         button.button.is-primary type="submit" { (t("Archive")) }
+                        button.button type="submit" formaction="/preview" formmethod="get" { (t("Look at it")) }
                         label.check title=(t("Earlier episodes are listed, but their files are not downloaded. This can be changed later.")) {
                             input type="checkbox" name="only_new" checked[only_new];
                             (t("Only episodes from today on"))
@@ -838,7 +839,9 @@ pub fn provider_results(provider: Provider, hits: Option<&[SearchHit]>, only_new
                                 div.result-cover.is-placeholder aria-hidden="true" { (hit.title.chars().next().unwrap_or('?')) }
                             }
                             div.result-body {
-                                strong { (hit.title) }
+                                a href=(preview_address(&hit.feed_url)) title=(t("Look at it before archiving")) {
+                                    strong { (hit.title) }
+                                }
                                 @if let Some(author) = &hit.author { span.muted { (author) } }
                                 span.muted.small { (t("via ")) (hit.provider) }
                             }
@@ -851,6 +854,87 @@ pub fn provider_results(provider: Provider, hits: Option<&[SearchHit]>, only_new
             }
         }
     }
+}
+
+/// Address of the preview of a feed.
+pub fn preview_address(feed_url: &str) -> String {
+    let mut address = reqwest::Url::parse("http://uguisu/preview").expect("a valid address");
+    address.query_pairs_mut().append_pair("url", feed_url);
+    format!("/preview?{}", address.query().unwrap_or_default())
+}
+
+/// Episodes listed on the preview page at most; the rest are counted.
+const PREVIEW_EPISODES: usize = 100;
+
+/// What a podcast offers, before it is archived.
+pub fn preview_page(preview: &uguisu_core::service::Preview, only_new: bool) -> Markup {
+    let total = preview.episodes.len();
+    let without_media = preview.episodes.iter().filter(|e| !e.has_media).count();
+    let newest = preview.episodes.iter().filter_map(|e| e.published_at).max();
+    let oldest = preview.episodes.iter().filter_map(|e| e.published_at).min();
+    shell(
+        &preview.title,
+        "add",
+        html! {
+            p { a href="/add" { "← " (t("Add podcast")) } }
+            section.hero {
+                div.hero-content {
+                    @if let Some(image) = preview.image_url.as_deref().filter(|u| u.starts_with("https://")) {
+                        img.hero-cover src=(image) alt="" referrerpolicy="no-referrer";
+                    } @else {
+                        div.hero-cover.is-placeholder aria-hidden="true" { (preview.title.chars().next().unwrap_or('?')) }
+                    }
+                    div.hero-text {
+                        h1 { (preview.title) }
+                        @if let Some(author) = &preview.author { p.hero-author { (author) } }
+                        @if let Some(description) = &preview.description {
+                            p.hero-description { (plain_text(description, 420)) }
+                        }
+                        ul.facts {
+                            li { strong { (total) } (t(" episodes in the feed")) }
+                            @if without_media > 0 {
+                                li { strong { (without_media) } (t(" without a media file")) }
+                            }
+                            @if let Some(newest) = newest { li { (t("Newest ")) (format_date(newest)) } }
+                            @if let Some(oldest) = oldest { li { (t("Oldest ")) (format_date(oldest)) } }
+                        }
+                    }
+                }
+            }
+            section.panel {
+                p.muted { (t("Nothing of this podcast is archived yet.")) }
+                form.inline method="post" action="/podcasts" {
+                    input type="hidden" name="url" value=(preview.feed_url);
+                    button.button.is-primary type="submit" { (t("Archive")) }
+                    label.check title=(t("Earlier episodes are listed, but their files are not downloaded. This can be changed later.")) {
+                        input type="checkbox" name="only_new" checked[only_new];
+                        (t("Only episodes from today on"))
+                    }
+                }
+                p.muted.small { (t("Feed address")) ": " code { (preview.feed_url) } }
+            }
+            section.panel {
+                h2 { (t("Episodes")) }
+                ul.episode-list {
+                    @for episode in preview.episodes.iter().take(PREVIEW_EPISODES) {
+                        li.episode {
+                            div.episode-main {
+                                span.episode-title { (episode.title) }
+                                div.episode-meta {
+                                    @if let Some(date) = episode.published_at { span { (format_date(date)) } }
+                                    @if let Some(duration) = episode.duration { span { (format_duration(duration)) } }
+                                    @if !episode.has_media { span.tag { (t("No media")) } }
+                                }
+                            }
+                        }
+                    }
+                }
+                @if total > PREVIEW_EPISODES {
+                    p.muted.small { (t("and {} more").replace("{}", &(total - PREVIEW_EPISODES).to_string())) }
+                }
+            }
+        },
+    )
 }
 
 // ── Podcast ────────────────────────────────────────────────────────────────────────────────

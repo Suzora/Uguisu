@@ -154,6 +154,7 @@ pub fn router(state: AppState) -> Router {
         .route("/search", get(search))
         .route("/search/{provider}", get(search_provider))
         .route("/podcasts", post(add_podcast))
+        .route("/preview", get(preview))
         .route("/podcasts/{id}", get(podcast_page))
         .route("/podcasts/{id}/episodes", get(episodes_fragment))
         .route("/podcasts/{id}/episodes/{episode_id}", get(episode_page))
@@ -848,6 +849,33 @@ struct AddForm {
     url: String,
     /// Checked: only episodes published from today on are downloaded.
     only_new: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PreviewQuery {
+    #[serde(default)]
+    url: String,
+}
+
+/// What a podcast offers, before it is archived. A podcast in the archive already opens its own
+/// page instead.
+async fn preview(State(state): State<AppState>, Query(query): Query<PreviewQuery>) -> AppResult {
+    let url = query.url.trim();
+    if url.is_empty() {
+        return Ok(see_other("/add"));
+    }
+    let only_new = state.app.new_podcast_defaults().await?.only_new;
+    match state.app.preview(url).await {
+        Ok(preview) => match preview.archived {
+            Some(id) => Ok(see_other(&format!("/podcasts/{id}"))),
+            None => Ok(page(ui::preview_page(&preview, only_new)).into_response()),
+        },
+        Err(e) => Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            page(ui::add_page(Some(&format!("{e:#}")), url, only_new)),
+        )
+            .into_response()),
+    }
 }
 
 async fn add_podcast(State(state): State<AppState>, Form(form): Form<AddForm>) -> AppResult {
@@ -1643,6 +1671,71 @@ mod tests {
         for origin in ["http://evil.example", "null"] {
             assert_eq!(post(origin).await.unwrap().status(), StatusCode::FORBIDDEN);
         }
+    }
+
+    #[tokio::test]
+    async fn a_podcast_is_looked_at_before_it_is_archived() {
+        // A feed with one episode with a file and one without.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let feed = format!(
+            r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Preview Cast</title>
+            <description>&lt;p&gt;About &lt;b&gt;birds&lt;/b&gt;&lt;/p&gt;</description>
+            <item><title>Older one</title><guid>a</guid><pubDate>Mon, 01 Jan 2024 10:00:00 +0000</pubDate>
+            <enclosure url="{base}/a.mp3" type="audio/mpeg" length="1"/></item>
+            <item><title>Newer one</title><guid>b</guid><pubDate>Tue, 02 Jan 2024 10:00:00 +0000</pubDate></item>
+            </channel></rss>"#
+        );
+        let app = Router::new().route(
+            "/feed.xml",
+            get(move || {
+                let feed = feed.clone();
+                async move { ([(CONTENT_TYPE, "application/rss+xml")], feed) }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let data = tempfile::tempdir().unwrap();
+        let mut config = uguisu_core::Config::new(data.path());
+        config.allow_private_networks = true;
+        let app = uguisu_core::Uguisu::open(config).await.unwrap();
+        let session = crate::auth::create_session(app.pool()).await.unwrap();
+        let router = router(AppState::new(app.clone(), None));
+        let get = |uri: String| {
+            router.clone().oneshot(
+                Request::get(uri)
+                    .header(header::COOKIE, format!("uguisu_session={session}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let feed_url = format!("{base}/feed.xml");
+
+        let response = get(ui::preview_address(&feed_url)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let page = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(page.contains("Preview Cast") && page.contains("About birds"));
+        // Newest first, the one without a file marked.
+        let newer = page.find("Newer one").unwrap();
+        assert!(newer < page.find("Older one").unwrap());
+        assert!(page.contains("No media"));
+        // Archiving is one click away, and nothing is archived yet.
+        assert!(page.contains(r#"action="/podcasts""#));
+        assert!(page.contains(&format!(r#"name="url" value="{feed_url}""#)));
+        assert!(app.podcasts().await.unwrap().is_empty());
+
+        // Once archived, the preview opens the podcast's page.
+        let id = app.add_podcast(&feed_url).await.unwrap();
+        let response = get(ui::preview_address(&feed_url)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(response.headers()[LOCATION], format!("/podcasts/{id}"));
+
+        // Without an address, back to adding one.
+        let response = get("/preview?url=".into()).await.unwrap();
+        assert_eq!(response.headers()[LOCATION], "/add");
     }
 
     #[tokio::test]
