@@ -39,8 +39,9 @@ numbers.
 | --- | --- |
 | 0.3.0 | The code under this number; no image was published. |
 | 0.4.0 | First published container image (`ghcr.io/suzora/uguisu`), x86-64 and ARM64. |
-| 0.5.0 | Next release: archive format 5 (names for people), the best offered file, copies of the database on demand and at the stop, forms over plain `http`, fixes from the first test on a real machine. |
-| 0.6.0 | Only if the interface review (4.2) changes the archive, the addresses, the command line or the webhook documents: the release that carries those changes before they are frozen. |
+| 0.5.0 | Released 2026-12-04: archive format 5 (names for people), the best offered file, copies of the database on demand and at the stop, forms over plain `http`, fixes from the first test on a real machine. |
+| 0.6.0 | Signing in through an OpenID Connect provider (Pocket ID and others) besides the password; `serde_json` security update. |
+| 0.7.0 | Only if the interface review (4.2) changes the archive, the addresses, the command line or the webhook documents: the release that carries those changes before they are frozen. |
 | 1.0.0 | Interface frozen, every item of section 4 done or struck. |
 
 ## 3. What is done
