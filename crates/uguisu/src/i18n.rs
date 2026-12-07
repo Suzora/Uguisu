@@ -79,6 +79,17 @@ const GERMAN: &[(&str, &str)] = &[
     // Frame
     ("Library", "Bibliothek"),
     ("Add podcast", "Podcast hinzufügen"),
+    ("Look at it", "Ansehen"),
+    ("Look at it before archiving", "Vor dem Archivieren ansehen"),
+    (" episodes in the feed", " Episoden im Feed"),
+    (" without a media file", " ohne Mediendatei"),
+    ("Newest ", "Neueste vom "),
+    ("Oldest ", "Älteste vom "),
+    (
+        "Nothing of this podcast is archived yet.",
+        "Von diesem Podcast ist noch nichts archiviert.",
+    ),
+    ("and {} more", "und {} weitere"),
     ("Status", "Status"),
     ("Settings", "Einstellungen"),
     ("Sign out", "Abmelden"),

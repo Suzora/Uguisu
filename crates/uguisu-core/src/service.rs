@@ -215,6 +215,32 @@ struct FetchedFeed {
     last_modified: Option<String>,
 }
 
+/// What a podcast offers, read from its feed without archiving anything. See
+/// [`Uguisu::preview`].
+#[derive(Debug, Clone)]
+pub struct Preview {
+    /// The feed's address; differs from what was entered when that was a web page.
+    pub feed_url: String,
+    pub title: String,
+    pub author: Option<String>,
+    /// As the feed gives it, possibly HTML.
+    pub description: Option<String>,
+    pub image_url: Option<String>,
+    pub link: Option<String>,
+    /// Newest first.
+    pub episodes: Vec<PreviewEpisode>,
+    /// The podcast, if this feed is archived already.
+    pub archived: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreviewEpisode {
+    pub title: String,
+    pub published_at: Option<i64>,
+    pub duration: Option<i64>,
+    pub has_media: bool,
+}
+
 #[derive(FromRow)]
 struct PendingAttachment {
     id: i64,
@@ -1148,6 +1174,65 @@ impl Uguisu {
         tracing::info!(podcast = %parsed.title, episodes = parsed.items.len(), "podcast added");
         self.ingest(id, fetched).await?;
         Ok(id)
+    }
+
+    /// Shows what a podcast offers before it is archived: fetches the feed (also through a
+    /// web page that announces one) and reads it, without writing anything. `archived` names
+    /// the podcast if this feed is in the archive already.
+    pub async fn preview(&self, input: &str) -> Result<Preview> {
+        let url = parse_user_url(input, self.inner.cfg.allow_private_networks)?;
+        let mut url = url.as_str().to_string();
+        let mut fetched = self.fetch_all(&url, None, None).await;
+        if let Err(error) = &fetched
+            && let Some(FeedElsewhere(announced)) = error.downcast_ref::<FeedElsewhere>()
+        {
+            let target = self.podcast_feed_among(announced).await.context(
+                "this address is a web page, and none of the feeds it announces contains episodes",
+            )?;
+            url = target.to_string();
+            fetched = self.fetch_all(&url, None, None).await;
+        }
+        let Some(fetched) = fetched? else {
+            bail!("the server answered 'not modified' to an unconditional request");
+        };
+        let parsed = fetched.parsed;
+        let mut archived: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM podcasts WHERE feed_url = ? OR original_feed_url = ?",
+        )
+        .bind(&url)
+        .bind(&url)
+        .fetch_optional(self.pool())
+        .await?;
+        if archived.is_none()
+            && let Some(guid) = &parsed.podcast_guid
+        {
+            archived = sqlx::query_scalar("SELECT id FROM podcasts WHERE podcast_guid = ?")
+                .bind(guid)
+                .fetch_optional(self.pool())
+                .await?;
+        }
+        let mut episodes: Vec<PreviewEpisode> = parsed
+            .items
+            .iter()
+            .map(|item| PreviewEpisode {
+                title: item.title.clone(),
+                published_at: item.published_at,
+                duration: item.duration,
+                has_media: item.enclosure_url.is_some(),
+            })
+            .collect();
+        // Newest first; undated ones at the end, in feed order.
+        episodes.sort_by_key(|e| std::cmp::Reverse(e.published_at.unwrap_or(i64::MIN)));
+        Ok(Preview {
+            feed_url: url,
+            title: parsed.title,
+            author: parsed.author,
+            description: parsed.description,
+            image_url: parsed.image_url,
+            link: parsed.link,
+            episodes,
+            archived,
+        })
     }
 
     /// The first of the announced feeds that has an episode with a media file. Pages commonly

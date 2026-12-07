@@ -186,6 +186,46 @@ async fn start_source(body: FeedBody) -> String {
     base
 }
 
+/// A podcast can be looked at before it is archived; looking changes nothing.
+#[tokio::test]
+async fn a_podcast_is_previewed_without_archiving_it() {
+    let source_feed: FeedBody = Arc::new(Mutex::new(feed(&format!(
+        "{}{}",
+        item(1, "First"),
+        item(2, "Second")
+    ))));
+    let base = start_source(source_feed).await;
+    let data = tempfile::tempdir().unwrap();
+    let mut cfg = Config::new(data.path());
+    cfg.allow_private_networks = true;
+    cfg.min_free_space = 0;
+    cfg.host_pause = std::time::Duration::ZERO;
+    let uguisu = Uguisu::open(cfg).await.unwrap();
+
+    let preview = uguisu.preview(&format!("{base}/feed.xml")).await.unwrap();
+    assert_eq!(preview.feed_url, format!("{base}/feed.xml"));
+    assert_eq!(preview.archived, None);
+    let titles: Vec<&str> = preview.episodes.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Second", "First"], "newest first");
+    assert!(preview.episodes.iter().all(|e| e.has_media));
+
+    // Nothing was written: no podcast, no files.
+    assert!(uguisu.podcasts().await.unwrap().is_empty());
+    let entries: Vec<String> = std::fs::read_dir(data.path().join("archive"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(entries, ["archive.json"]);
+
+    // Once archived, the preview points to it.
+    let id = uguisu
+        .add_podcast(&format!("{base}/feed.xml"))
+        .await
+        .unwrap();
+    let preview = uguisu.preview(&format!("{base}/feed.xml")).await.unwrap();
+    assert_eq!(preview.archived, Some(id));
+}
+
 #[tokio::test]
 async fn archive_flow() {
     let source_feed: FeedBody = Arc::new(Mutex::new(feed(&format!(

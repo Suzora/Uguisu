@@ -138,6 +138,9 @@ The promise "readable without Uguisu" is made good and tested.
 
 ### Web interface
 
+- [x] Look at a podcast before archiving it: preview page from a search result or a feed
+      address (picture, description, episodes, newest first), with the button to archive.
+      Nothing is written until then.
 - [x] Episode page: show notes, attachments, media versions, revisions with their differences.
 - [x] History per podcast: feed snapshots, changes, errors.
 - [x] Full-text search in the archive over titles and show notes (SQLite FTS5).

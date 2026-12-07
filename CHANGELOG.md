@@ -5,7 +5,12 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
-Nothing yet.
+### Added
+
+- A podcast can be looked at before it is archived: a click on the title of a search result,
+  or "Look at it" next to a feed address, shows its picture, description, number of episodes
+  and the list of episodes, with "Archive" right there. Looking writes nothing; a podcast in
+  the archive already opens its own page.
 
 ## 0.6.0
 
