@@ -5,6 +5,17 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.6.1
+
+A preview before archiving, and the pictures of fyyd search results.
+
+### Upgrading
+
+Nothing to do: the archive, the addresses of feeds and media, the settings and the database stay
+as they are.
+
 ### Added
 
 - A podcast can be looked at before it is archived: a click on the title of a search result,
