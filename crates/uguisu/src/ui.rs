@@ -621,12 +621,18 @@ pub fn settings_page(
     )
 }
 
-pub fn login_page(error: Option<&str>) -> Markup {
+/// `provider`: the name of the OpenID Connect provider, if one is set up.
+pub fn login_page(error: Option<&str>, provider: Option<&str>) -> Markup {
     card_page(
         "Sign in",
         html! {
             h1 { (t("Sign in")) }
             @if let Some(error) = error { p.notice.is-error role="alert" { (t(error)) } }
+            @if let Some(provider) = provider {
+                // A link, not a form: the way to the provider is a plain navigation.
+                p { a.button.is-primary href="/login/oidc" { (t("Sign in with {}").replace("{}", provider)) } }
+                p.muted.small { (t("Or with the password of this instance:")) }
+            }
             form.stack method="post" action="/login" {
                 label { (t("Password"))
                     input type="password" name="password" required autocomplete="current-password" autofocus;

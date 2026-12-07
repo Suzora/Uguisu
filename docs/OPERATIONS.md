@@ -227,6 +227,48 @@ UGUISU_WEBHOOK_URL=https://ntfy.example.org/uguisu?tpl=yes&t=Uguisu&m={{.text}}
 Both this form and the percent-encoded one (`m=%7B%7B.text%7D%7D`) were checked. In a shell,
 put the value in quotes.
 
+## Signing in through a provider (OpenID Connect)
+
+Besides its password, Uguisu can let you sign in through an OpenID Connect provider such as
+Pocket ID, Authelia, Authentik or Keycloak. The sign-in page then shows a button for the
+provider; the password keeps working, for when the provider is down.
+
+1. Register a client with the provider: a confidential client (with a secret), callback address
+   `<UGUISU_BASE_URL>/login/oidc/callback`, scopes `openid profile email`, and `groups` if you
+   want to limit who may sign in.
+2. Put the client secret into a file the container can read, for example
+   `/srv/uguisu/oidc-secret` with mode 600, and mount it read-only.
+3. Set:
+
+```yaml
+services:
+  uguisu:
+    environment:
+      UGUISU_BASE_URL: "https://podcasts.example.org"
+      UGUISU_OIDC_ISSUER: "https://id.example.org"
+      UGUISU_OIDC_CLIENT_ID: "uguisu"
+      UGUISU_OIDC_CLIENT_SECRET_FILE: "/run/secrets/oidc"
+      UGUISU_OIDC_GROUP: "admins"        # optional
+      UGUISU_OIDC_NAME: "Pocket ID"      # optional, the text on the button
+    volumes:
+      - /srv/uguisu/oidc-secret:/run/secrets/oidc:ro
+```
+
+Good to know:
+
+- Uguisu does not start if only part of this is set, or without `UGUISU_BASE_URL`; the callback
+  address is built from it, never from the request.
+- The provider is asked for its addresses and keys at every sign-in, so Uguisu starts and the
+  password works while the provider is down.
+- ID tokens must be signed with RS256 (what Pocket ID and most providers use). The issuer, the
+  client, the expiry and the nonce are checked; the code exchange uses PKCE.
+- With `UGUISU_OIDC_GROUP`, the account must have that group in the `groups` claim of the ID
+  token or of the userinfo answer. Without it, the provider alone decides who may sign in, so
+  limit the client there.
+- A session lasts 30 days like one started with the password. It is not checked against the
+  provider again; to end all sessions, use "Sign out all other devices" in the settings or
+  change the password.
+
 ## Lost password
 
 ```bash

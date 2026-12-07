@@ -154,6 +154,10 @@ The promise "readable without Uguisu" is made good and tested.
 
 ### Operation and security
 
+- [x] Sign in through an OpenID Connect provider (Pocket ID and others) besides the password,
+      optionally limited to one group. Authorization code flow with PKCE; RS256 ID tokens
+      checked against the provider's keys with `ring` (a library depending on `rsa`, which has
+      an advisory without a fix, was turned down).
 - [x] Images for x86-64 and ARM64. Both are compiled on the build machine, the ARM one by
       cross-compiling; the finished ARM image is started once in an emulator before a release
       is published.

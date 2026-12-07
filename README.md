@@ -126,9 +126,14 @@ cargo run -p uguisu
 | `--backups` | `UGUISU_BACKUPS` | `7` | Daily copies of the database kept in `backups/`; `0` turns them off |
 | `--webhook-url` | `UGUISU_WEBHOOK_URL` | none | Address that is told about damaged files and failing feeds (see the [operations guide](docs/OPERATIONS.md)) |
 | `--allow-private-networks` | `UGUISU_ALLOW_PRIVATE_NETWORKS` | off | Allow sources on local and private addresses |
+| `--oidc-issuer` | `UGUISU_OIDC_ISSUER` | none | Also sign in through this OpenID Connect provider (see the [operations guide](docs/OPERATIONS.md#signing-in-through-a-provider-openid-connect)) |
+| `--oidc-client-id` | `UGUISU_OIDC_CLIENT_ID` | none | Client ID registered with the provider |
+| `--oidc-client-secret-file` | `UGUISU_OIDC_CLIENT_SECRET_FILE` | none | File holding the client secret |
+| `--oidc-group` | `UGUISU_OIDC_GROUP` | none | Only members of this group of the provider may sign in |
+| `--oidc-name` | `UGUISU_OIDC_NAME` | the provider's host | Name on the sign-in button |
 
-Commands: `uguisu serve` (default), `uguisu verify`, `uguisu reindex`, `uguisu import` and
-`uguisu reset-password`. `verify` exits with a
+Commands: `uguisu serve` (default), `uguisu verify`, `uguisu reindex`, `uguisu import`,
+`uguisu backup` and `uguisu reset-password`. `verify` exits with a
 non-zero status if any file is damaged or missing, so it can be used from cron or a monitoring
 job. `reindex` rebuilds a lost or damaged database from the archive; the published feeds keep
 their addresses. Feed passwords and the login are not part of the archive and have to be entered
