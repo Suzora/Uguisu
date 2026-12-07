@@ -12,6 +12,12 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
   and the list of episodes, with "Archive" right there. Looking writes nothing; a podcast in
   the archive already opens its own page.
 
+### Fixed
+
+- Search results from fyyd showed an empty box instead of the podcast's picture: fyyd's own
+  copies of the pictures answer 403 to pages on other sites. The publisher's original is shown
+  now, and the first letter of the title where there is none.
+
 ## 0.6.0
 
 Signing in through an OpenID Connect provider such as Pocket ID, and a security update.

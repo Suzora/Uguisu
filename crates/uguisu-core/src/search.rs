@@ -232,8 +232,6 @@ struct FyydPodcast {
     title: Option<String>,
     #[serde(rename = "xmlURL")]
     xml_url: Option<String>,
-    #[serde(rename = "layoutImageURL")]
-    layout_image_url: Option<String>,
     #[serde(rename = "imgURL")]
     img_url: Option<String>,
     author: Option<String>,
@@ -285,7 +283,9 @@ fn parse_fyyd(body: &[u8], query: &str) -> Result<Vec<SearchHit>> {
                 author: non_empty(p.author),
                 feed_url: non_empty(p.xml_url)?,
                 // The image hosted by fyyd is preferred: it is served over https and resized.
-                image_url: non_empty(p.layout_image_url).or(non_empty(p.img_url)),
+                // fyyd's own copies (`layoutImageURL` and the like on img-1.fyyd.de) answer
+                // 403 to pages on other sites, so the publisher's original is the one to show.
+                image_url: non_empty(p.img_url),
                 provider: "fyyd",
             };
             Some((in_title, rank, hit))
@@ -365,10 +365,18 @@ mod tests {
             hits[0].author.as_deref(),
             Some("Metaebene Personal Media - Tim Pritlove")
         );
-        assert_eq!(
-            hits[0].image_url.as_deref(),
-            Some("https://img-1.fyyd.de/pd/layout/85.jpg")
+        // Only fyyd's own copy, which pages on other sites may not show: no picture.
+        assert_eq!(hits[0].image_url, None);
+        // The publisher's original, not fyyd's copy.
+        assert!(
+            hits.iter()
+                .any(|h| h.image_url.as_deref() == Some("https://cdn.example/original.jpg"))
         );
+        assert!(hits.iter().all(|h| {
+            h.image_url
+                .as_deref()
+                .is_none_or(|u| !u.contains("fyyd.de"))
+        }));
         assert_eq!(hits[3].author, None);
         assert_eq!(
             hits[3].image_url.as_deref(),
