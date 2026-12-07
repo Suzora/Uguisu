@@ -46,6 +46,10 @@ releases.
   memory.
 - **Passwords of feeds** are kept in the database only and left out of the archive, of published
   feeds and of log messages.
+- **The status page shows the latest log lines** to everyone who is signed in: up to 200 lines
+  of Uguisu's own code at level info and above, kept in memory only. User names and passwords in
+  addresses are removed once more before a line is kept. Lines of the libraries underneath are
+  never shown, whatever `RUST_LOG` says.
 
 ## What is out of scope
 

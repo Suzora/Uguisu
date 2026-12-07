@@ -190,6 +190,15 @@ const GERMAN: &[(&str, &str)] = &[
     ("Everything is in order.", "Alles ist in Ordnung."),
     ("Downloading now", "Werden geladen"),
     (
+        "Nothing is being downloaded at the moment.",
+        "Gerade wird nichts geladen.",
+    ),
+    ("Log", "Protokoll"),
+    (
+        "Nothing has been logged since the start.",
+        "Seit dem Start wurde nichts protokolliert.",
+    ),
+    (
         "Episodes whose files are still to be downloaded",
         "Episoden, deren Dateien noch geladen werden müssen",
     ),

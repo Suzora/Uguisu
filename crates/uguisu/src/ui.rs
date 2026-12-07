@@ -297,15 +297,23 @@ pub struct StatusReport<'a> {
     pub stats: &'a Stats,
     pub problems: &'a [uguisu_core::model::DownloadProblem],
     pub damaged: &'a [uguisu_core::model::DamagedFile],
-    /// Downloads running at this moment.
-    pub downloading: usize,
+    /// Media downloads running at this moment.
+    pub downloads: &'a [uguisu_core::service::ActiveDownload],
+    /// The latest log lines, the newest first.
+    pub log: &'a [crate::logbook::LogLine],
     pub free_space: Option<u64>,
     pub reserve: u64,
 }
 
+impl StatusReport<'_> {
+    fn space_low(&self) -> bool {
+        self.free_space
+            .is_some_and(|free| self.reserve > 0 && free < self.reserve)
+    }
+}
+
 /// What the archive is doing and what needs attention.
 pub fn status_page(status: &StatusReport) -> Markup {
-    let waiting: i64 = status.podcasts.iter().map(|p| p.pending_count).sum();
     let feed_errors: Vec<&PodcastSummary> = status
         .podcasts
         .iter()
@@ -315,13 +323,10 @@ pub fn status_page(status: &StatusReport) -> Markup {
         .problems
         .iter()
         .partition(|problem| problem.download_attempts >= 5);
-    let space_low = status
-        .free_space
-        .is_some_and(|free| status.reserve > 0 && free < status.reserve);
     let all_well = feed_errors.is_empty()
         && status.problems.is_empty()
         && status.damaged.is_empty()
-        && !space_low;
+        && !status.space_low();
     shell(
         "Status",
         "status",
@@ -330,47 +335,7 @@ pub fn status_page(status: &StatusReport) -> Markup {
             @if all_well {
                 p.notice role="status" { (t("Everything is in order.")) }
             }
-            section.stats {
-                div.stat {
-                    span.stat-value { (status.downloading) }
-                    span.stat-label { (t("Downloading now")) }
-                }
-                div.stat title=(t("Episodes whose files are still to be downloaded")) {
-                    span.stat-value { (waiting) }
-                    span.stat-label { (t("Waiting")) }
-                }
-                div class=(if gave_up.is_empty() { "stat" } else { "stat is-error" }) {
-                    span.stat-value { (gave_up.len()) }
-                    span.stat-label { (t("Downloads given up")) }
-                }
-                div class=(if status.damaged.is_empty() { "stat" } else { "stat is-error" }) {
-                    span.stat-value { (status.damaged.len()) }
-                    span.stat-label { (t("Damaged or missing files")) }
-                }
-                div.stat {
-                    span.stat-value { (format_bytes(status.stats.bytes)) }
-                    span.stat-label { (t("In the archive")) }
-                }
-                @if let Some(free) = status.free_space {
-                    div class=(if space_low { "stat is-error" } else { "stat" })
-                        title=(t("Downloads wait while less than {} is free").replace("{}", &format_bytes(status.reserve as i64))) {
-                        span.stat-value { (format_bytes(free as i64)) }
-                        span.stat-label { (t("Free on the disk")) }
-                    }
-                }
-            }
-            @if space_low {
-                p.notice.is-error {
-                    (t("The disk is almost full. Downloads are on hold until more than "))
-                    (format_bytes(status.reserve as i64)) (t(" is free again."))
-                }
-            }
-            @if let Some(oldest) = status.stats.oldest_check {
-                p.muted.small {
-                    (t("Every archived file has been checked against its checksum since "))
-                    (format_date(oldest)) "."
-                }
-            }
+            (status_live(status))
 
             @if !feed_errors.is_empty() {
                 section.panel {
@@ -445,6 +410,109 @@ pub fn status_page(status: &StatusReport) -> Markup {
             }
         },
     )
+}
+
+/// The part of the status page that renews itself every few seconds: the figures, the running
+/// downloads and the latest log lines.
+pub fn status_live(status: &StatusReport) -> Markup {
+    let waiting: i64 = status.podcasts.iter().map(|p| p.pending_count).sum();
+    let gave_up = status
+        .problems
+        .iter()
+        .filter(|problem| problem.download_attempts >= 5)
+        .count();
+    let space_low = status.space_low();
+    html! {
+        div #live hx-get="/status/live" hx-trigger="every 3s" hx-swap="outerHTML" {
+            section.stats {
+                div.stat {
+                    span.stat-value { (status.downloads.len()) }
+                    span.stat-label { (t("Downloading now")) }
+                }
+                div.stat title=(t("Episodes whose files are still to be downloaded")) {
+                    span.stat-value { (waiting) }
+                    span.stat-label { (t("Waiting")) }
+                }
+                div class=(if gave_up == 0 { "stat" } else { "stat is-error" }) {
+                    span.stat-value { (gave_up) }
+                    span.stat-label { (t("Downloads given up")) }
+                }
+                div class=(if status.damaged.is_empty() { "stat" } else { "stat is-error" }) {
+                    span.stat-value { (status.damaged.len()) }
+                    span.stat-label { (t("Damaged or missing files")) }
+                }
+                div.stat {
+                    span.stat-value { (format_bytes(status.stats.bytes)) }
+                    span.stat-label { (t("In the archive")) }
+                }
+                @if let Some(free) = status.free_space {
+                    div class=(if space_low { "stat is-error" } else { "stat" })
+                        title=(t("Downloads wait while less than {} is free").replace("{}", &format_bytes(status.reserve as i64))) {
+                        span.stat-value { (format_bytes(free as i64)) }
+                        span.stat-label { (t("Free on the disk")) }
+                    }
+                }
+            }
+            @if space_low {
+                p.notice.is-error {
+                    (t("The disk is almost full. Downloads are on hold until more than "))
+                    (format_bytes(status.reserve as i64)) (t(" is free again."))
+                }
+            }
+            @if let Some(oldest) = status.stats.oldest_check {
+                p.muted.small {
+                    (t("Every archived file has been checked against its checksum since "))
+                    (format_date(oldest)) "."
+                }
+            }
+
+            section.panel {
+                h2 { (t("Downloading now")) }
+                @if status.downloads.is_empty() {
+                    p.muted.small { (t("Nothing is being downloaded at the moment.")) }
+                } @else {
+                    ul.file-list {
+                        @for download in status.downloads {
+                            li {
+                                div.grow {
+                                    a href=(format!("/podcasts/{}/episodes/{}", download.podcast_id, download.episode_id)) { (download.title) }
+                                    span.muted.small { " · " (download.podcast) }
+                                    div.progress {
+                                        @if let Some(total) = download.total.filter(|total| *total > 0) {
+                                            progress max=(total) value=(download.received.min(total)) {}
+                                            span { (format_bytes(download.received as i64)) (t(" of ")) (format_bytes(total as i64)) }
+                                        } @else {
+                                            span { (format_bytes(download.received as i64)) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            section.panel {
+                h2 { (t("Log")) }
+                @if status.log.is_empty() {
+                    p.muted.small { (t("Nothing has been logged since the start.")) }
+                } @else {
+                    ol.log {
+                        @for line in status.log {
+                            li class=(match line.level {
+                                tracing::Level::ERROR => "is-error",
+                                tracing::Level::WARN => "is-warn",
+                                _ => "",
+                            }) {
+                                time { (uguisu_core::util::format_utc(line.at, "%H:%M:%S").unwrap_or_default()) }
+                                " " span { (line.text) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Results of a search in the archive.

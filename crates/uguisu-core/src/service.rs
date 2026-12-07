@@ -269,6 +269,27 @@ struct PendingDownload {
     feed_url: String,
 }
 
+/// A media download that is running right now.
+#[derive(Debug, Clone)]
+pub struct ActiveDownload {
+    pub episode_id: i64,
+    pub podcast_id: i64,
+    pub title: String,
+    /// The folder name of the podcast, which is its author and title.
+    pub podcast: String,
+    /// Bytes of the file that are on disk, including a part kept from an earlier attempt.
+    pub received: u64,
+    /// The size of the whole file, if the server said so.
+    pub total: Option<u64>,
+    pub started_at: i64,
+}
+
+/// The size of the whole file: what is on disk already plus what the server is about to send.
+/// Unknown when the server does not say how much it sends.
+fn expected_total(on_disk: u64, content_length: Option<u64>) -> Option<u64> {
+    content_length.map(|length| on_disk + length)
+}
+
 struct Inner {
     cfg: Config,
     pool: SqlitePool,
@@ -276,7 +297,8 @@ struct Inner {
     /// For notifications only. See [`Config::webhook_url`].
     webhook_client: reqwest::Client,
     wake_downloader: Notify,
-    downloading: Mutex<HashSet<i64>>,
+    /// Media downloads running right now, by episode id.
+    downloading: Mutex<HashMap<i64, ActiveDownload>>,
     search_cache: Mutex<search::SearchCache>,
     hosts: Mutex<HashMap<String, HostState>>,
     /// Held while a transcript is put into the search index. Transcripts of one episode are
@@ -451,7 +473,7 @@ impl Uguisu {
                 client,
                 webhook_client,
                 wake_downloader: Notify::new(),
-                downloading: Mutex::new(HashSet::new()),
+                downloading: Mutex::new(HashMap::new()),
                 search_cache: Mutex::new(search::SearchCache::default()),
                 hosts: Mutex::new(HashMap::new()),
                 transcript_index: tokio::sync::Mutex::new(()),
@@ -1058,7 +1080,35 @@ impl Uguisu {
 
     /// Ids of the episodes that are being downloaded right now.
     pub fn downloading(&self) -> HashSet<i64> {
-        self.inner.downloading.lock().unwrap().clone()
+        self.inner
+            .downloading
+            .lock()
+            .unwrap()
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    /// The media downloads running right now, the longest-running first.
+    pub fn active_downloads(&self) -> Vec<ActiveDownload> {
+        let mut active: Vec<ActiveDownload> = self
+            .inner
+            .downloading
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        active.sort_by_key(|download| (download.started_at, download.episode_id));
+        active
+    }
+
+    /// Records how far the download of an episode has come.
+    fn report_progress(&self, episode_id: i64, received: u64, total: Option<u64>) {
+        if let Some(download) = self.inner.downloading.lock().unwrap().get_mut(&episode_id) {
+            download.received = received;
+            download.total = total;
+        }
     }
 
     /// Searches one directory. Results are cached for a few minutes, and feeds that another
@@ -1571,7 +1621,7 @@ impl Uguisu {
                 Ok(_) => report.added += 1,
                 Err(e) => {
                     report.failed += 1;
-                    tracing::warn!("import of {url} failed: {e:#}");
+                    tracing::warn!("import of {} failed: {e:#}", redact(url));
                 }
             }
         }
@@ -2302,7 +2352,7 @@ impl Uguisu {
                 self.write_episode_json(pending.episode_id).await
             }
             Err(e) => {
-                tracing::warn!(url = %pending.source_key, "attachment download failed: {e:#}");
+                tracing::warn!(url = %redact(&pending.source_key), "attachment download failed: {e:#}");
                 let host_break = host_break(&e);
                 let delay =
                     host_break.unwrap_or(300 * 4i64.pow(pending.attempts.clamp(0, 6) as u32));
@@ -2445,7 +2495,18 @@ impl Uguisu {
 
     async fn download_one(&self, pending: PendingDownload) {
         let episode = &pending.episode;
-        self.inner.downloading.lock().unwrap().insert(episode.id);
+        self.inner.downloading.lock().unwrap().insert(
+            episode.id,
+            ActiveDownload {
+                episode_id: episode.id,
+                podcast_id: episode.podcast_id,
+                title: episode.title.clone(),
+                podcast: pending.podcast_dir.clone(),
+                received: 0,
+                total: None,
+                started_at: now(),
+            },
+        );
         let result = self
             .download(episode, &pending.podcast_dir, &pending.feed_url)
             .await;
@@ -2492,7 +2553,12 @@ impl Uguisu {
     /// Last-Modified) the server gave for it, and the rest is requested with `Range` and
     /// `If-Range`. A server that does not support this, or whose file has changed, answers with
     /// the whole file, and the download starts over.
-    async fn fetch_media(&self, url: &url::Url, part: &Path) -> Result<(String, u64, String)> {
+    async fn fetch_media(
+        &self,
+        episode_id: i64,
+        url: &url::Url,
+        part: &Path,
+    ) -> Result<(String, u64, String)> {
         let note = part.with_extension("part.json");
         let source = redact(without_query(url.as_str()));
         let mut resumes = 0;
@@ -2582,12 +2648,15 @@ impl Uguisu {
                 tokio::fs::File::create(part).await?
             };
             let before = size;
+            let total = expected_total(size, response.content_length());
+            self.report_progress(episode_id, size, total);
 
             let streamed: Result<()> = async {
                 while let Some(chunk) = response.chunk().await.context("download interrupted")? {
                     hasher.update(&chunk);
                     file.write_all(&chunk).await?;
                     size += chunk.len() as u64;
+                    self.report_progress(episode_id, size, total);
                 }
                 file.sync_all().await?;
                 Ok(())
@@ -2636,7 +2705,7 @@ impl Uguisu {
         let dir = self.archive_path(&metadata);
         tokio::fs::create_dir_all(&dir).await?;
         let part = dir.join("download.part");
-        let (hash, size, content_type) = self.fetch_media(&url, &part).await?;
+        let (hash, size, content_type) = self.fetch_media(episode.id, &url, &part).await?;
 
         let declared = if episode.media_url.is_some() {
             episode.media_type.as_deref()
@@ -3026,5 +3095,20 @@ impl Uguisu {
             bail!("the receiver answered {}", response.status());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expected_total;
+
+    #[test]
+    fn total_of_a_continued_download_counts_the_part_on_disk() {
+        // A fresh download: the server sends the whole file.
+        assert_eq!(expected_total(0, Some(1000)), Some(1000));
+        // A continued one: the server sends only the rest.
+        assert_eq!(expected_total(400, Some(600)), Some(1000));
+        // Without a length the size stays unknown.
+        assert_eq!(expected_total(400, None), None);
     }
 }
