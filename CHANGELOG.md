@@ -5,7 +5,12 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- `serde_json` is updated to 1.0.157 because of two security advisories. One of them
+  (RUSTSEC-2026-0650) applies: a transcript in JSON from a feed is parsed as a JSON value, and
+  a prepared one could overflow the stack and crash the program. The other
+  (RUSTSEC-2026-0649, `RawValue`) concerns a function Uguisu does not use.
 
 ## 0.5.0
 
