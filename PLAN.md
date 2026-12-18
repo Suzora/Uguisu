@@ -41,8 +41,9 @@ numbers.
 | 0.4.0 | First published container image (`ghcr.io/suzora/uguisu`), x86-64 and ARM64. |
 | 0.5.0 | Released 2026-12-04: archive format 5 (names for people), the best offered file, copies of the database on demand and at the stop, forms over plain `http`, fixes from the first test on a real machine. |
 | 0.6.0 | Released 2026-12-07: signing in through an OpenID Connect provider (Pocket ID and others) besides the password; `serde_json` security update. |
-| 0.6.1 | Look at a podcast before archiving it; pictures of fyyd search results. |
-| 0.7.0 | Only if the interface review (4.2) changes the archive, the addresses, the command line or the webhook documents: the release that carries those changes before they are frozen. |
+| 0.6.1 | Released 2026-12-07: look at a podcast before archiving it; pictures of fyyd search results. |
+| 0.7.0 | Live status page; regular checks of five kinds with their own intervals; an archive that is not mounted is no longer taken for a lost one. |
+| 0.8.0 | Only if the interface review (4.2) changes the archive, the addresses, the command line or the webhook documents: the release that carries those changes before they are frozen. |
 | 1.0.0 | Interface frozen, every item of section 4 done or struck. |
 
 ## 3. What is done
@@ -269,7 +270,7 @@ should still change has to change before that.
       so, and later versions read 1.0 archives.
 
 If this stage changes the archive, an address, the command line or the webhook documents, it
-goes out as 0.6.0 and the four weeks of 4.4 start again from that release.
+goes out as 0.8.0 and the four weeks of 4.4 start again from that release.
 
 ### 4.3 Checks by a person
 

@@ -5,6 +5,18 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.7.0
+
+A live status page, and regular checks of the archive in five ways.
+
+### Upgrading
+
+Nothing to do: the archive, the addresses of feeds and media, the settings and the database stay
+as they are. About a minute after the start the four new checks run once; after that each follows
+its interval.
+
 ### Added
 
 - The status page is live: it renews itself every three seconds and shows the running downloads
