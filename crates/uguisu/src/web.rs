@@ -1,5 +1,6 @@
 //! HTTP routes: the web interface (login required) and the published feeds (secret URL).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::anyhow;
@@ -17,6 +18,7 @@ use maud::Markup;
 use serde::Deserialize;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
+use uguisu_core::checks::{CheckKind, INTERVALS};
 use uguisu_core::model::Podcast;
 use uguisu_core::search::Provider;
 use uguisu_core::{Uguisu, opml, rss};
@@ -181,6 +183,8 @@ pub fn router(state: AppState) -> Router {
         .route("/settings/notification", post(test_notification))
         .route("/settings/language", post(change_language))
         .route("/settings/new-podcasts", post(change_new_podcasts))
+        .route("/settings/checks", post(change_checks))
+        .route("/checks/{kind}", post(check_now))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_login));
 
     let public = Router::new()
@@ -602,6 +606,7 @@ async fn status_view(state: &AppState, view: fn(&ui::StatusReport) -> Markup) ->
     let problems = app.download_problems(200).await?;
     let damaged = app.damaged_files(200).await?;
     let downloads = app.active_downloads();
+    let checks = app.check_states().await?;
     let log = crate::logbook::LOGBOOK.latest(STATUS_LOG_LINES);
     Ok(page(view(&ui::StatusReport {
         podcasts: &podcasts,
@@ -609,6 +614,7 @@ async fn status_view(state: &AppState, view: fn(&ui::StatusReport) -> Markup) ->
         problems: &problems,
         damaged: &damaged,
         downloads: &downloads,
+        checks: &checks,
         log: &log,
         free_space: app.free_space(),
         reserve: app.space_reserve(),
@@ -663,6 +669,7 @@ async fn settings_page(
         )),
         Some("sessions") => Some(t("All other devices have been signed out.")),
         Some("language") => Some(t("The language is changed.")),
+        Some("checks") => Some(t("The intervals of the checks are saved.")),
         Some("new-podcasts") => Some(t("The options for new podcasts are saved.")),
         _ => None,
     };
@@ -670,6 +677,7 @@ async fn settings_page(
     Ok(page(ui::settings_page(
         sessions,
         state.app.new_podcast_defaults().await?,
+        &state.app.check_schedule().await?,
         webhook.as_deref(),
         notice.map(ui::Notice::Done),
         None,
@@ -699,6 +707,33 @@ async fn change_new_podcasts(
     Ok(see_other("/settings?done=new-podcasts"))
 }
 
+/// Saves how often each check is done.
+async fn change_checks(
+    State(state): State<AppState>,
+    Form(form): Form<HashMap<String, String>>,
+) -> AppResult {
+    let mut schedule = state.app.check_schedule().await?;
+    for kind in CheckKind::ALL {
+        // Only what the page offers; the present interval is always among it.
+        if let Some(days) = form.get(kind.key()).and_then(|days| days.parse().ok())
+            && INTERVALS.contains(&days)
+        {
+            schedule.set(kind, days);
+        }
+    }
+    state.app.set_check_schedule(&schedule).await?;
+    Ok(see_other("/settings?done=checks"))
+}
+
+/// Starts a check; the status page shows how it goes.
+async fn check_now(State(state): State<AppState>, Path(kind): Path<String>) -> AppResult {
+    let Some(kind) = CheckKind::from_key(&kind) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    state.app.start_check(kind);
+    Ok(see_other("/status#checks"))
+}
+
 /// Sends a test notification and shows whether the receiver accepted it.
 async fn test_notification(State(state): State<AppState>) -> AppResult {
     let sessions = auth::session_count(state.app.pool()).await?;
@@ -717,6 +752,7 @@ async fn test_notification(State(state): State<AppState>) -> AppResult {
     Ok(page(ui::settings_page(
         sessions,
         state.app.new_podcast_defaults().await?,
+        &state.app.check_schedule().await?,
         webhook.as_deref(),
         Some(outcome),
         None,
@@ -758,6 +794,7 @@ async fn change_password(
             page(ui::settings_page(
                 sessions,
                 state.app.new_podcast_defaults().await?,
+                &state.app.check_schedule().await?,
                 state.app.webhook_host().as_deref(),
                 None,
                 Some(&problem),
@@ -2472,6 +2509,54 @@ mod tests {
         assert!(page.contains(r#"<div id="live""#));
     }
 
+    #[tokio::test]
+    async fn checks_are_set_started_and_shown() {
+        let (data, router, _) = archive().await;
+        let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(data.path()))
+            .await
+            .unwrap();
+        let session = crate::auth::create_session(app.pool()).await.unwrap();
+        let send = |request: axum::http::request::Builder, body: &'static str| {
+            router.clone().oneshot(
+                request
+                    .header(header::COOKIE, format!("uguisu_session={session}"))
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+
+        // An interval the page does not offer is ignored, what is left out stays.
+        let saved = send(
+            Request::post("/settings/checks"),
+            "files=7&unknown=0&records=3",
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+        let schedule = app.check_schedule().await.unwrap();
+        let days = CheckKind::ALL.map(|kind| schedule.days(kind));
+        assert_eq!(days, [7, 7, 7, 0, 30]);
+        let settings = body_text(send(Request::get("/settings"), "").await.unwrap()).await;
+        assert!(settings.contains(r#"formaction="/checks/unknown""#));
+
+        let unknown = send(Request::post("/checks/nonsense"), "").await.unwrap();
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+        let started = send(Request::post("/checks/database"), "").await.unwrap();
+        assert_eq!(started.status(), StatusCode::SEE_OTHER);
+        for _ in 0..200 {
+            if app.check_states().await.unwrap()[1].last.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // There is no copy of the database yet, which the status page says.
+        let status = body_text(send(Request::get("/status"), "").await.unwrap()).await;
+        assert!(status.contains("there is no copy of the database"));
+        assert!(!status.contains("Everything is in order."));
+    }
+
     #[test]
     fn running_downloads_show_how_far_they_are() {
         let download = |received, total| uguisu_core::service::ActiveDownload {
@@ -2491,6 +2576,7 @@ mod tests {
             problems: &[],
             damaged: &[],
             downloads: &downloads,
+            checks: &[],
             log: &[],
             free_space: None,
             reserve: 0,

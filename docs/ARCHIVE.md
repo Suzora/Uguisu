@@ -58,7 +58,9 @@ archive in an older format is brought up to date in the background after the sta
 
 The `uguisu.json` next to it holds the secret part of the address of the feed over all podcasts
 (`combined_feed_token`) and, once they have been changed, the options that podcasts get when
-they are added (`new_podcasts`: `include_removed`, `keep_versions`, `only_new`). Like the file of the same name in each podcast's directory it belongs to
+they are added (`new_podcasts`: `include_removed`, `keep_versions`, `only_new`) and the intervals
+of the regular checks in days (`checks`: `files`, `database`, `records`, `unknown`, `content`; `0`
+is off). Like the file of the same name in each podcast's directory it belongs to
 the installation, not to the record of the sources; leave it out when passing an archive on.
 
 ## Names
@@ -213,5 +215,5 @@ move `uguisu.db` away before running it.
 Not part of the archive, by design:
 
 - user names and passwords of feeds behind a password;
-- the time each file was last verified, and the state of downloads that have not succeeded yet;
+- the time each file was last verified, the results of the regular checks, and the state of downloads that have not succeeded yet;
 - the login of the web interface.

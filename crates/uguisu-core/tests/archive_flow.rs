@@ -2,17 +2,29 @@
 //! add → download → re-publish → source feed changes → fixity check.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::routing::get;
+use uguisu_core::checks::CheckKind;
 use uguisu_core::{Config, Uguisu, rss};
 
 /// `metadata/<episode>/` of the media file `episodes/<episode>.<ext>`.
 fn metadata_of(media: &std::path::Path) -> std::path::PathBuf {
     let podcast = media.parent().unwrap().parent().unwrap();
     podcast.join("metadata").join(media.file_stem().unwrap())
+}
+
+/// An archive written by Uguisu must not raise a finding by itself: its descriptive files agree
+/// with the database, and it holds nothing unknown.
+async fn assert_consistent(uguisu: &Uguisu) {
+    let records = uguisu.check(CheckKind::Records).await;
+    assert_eq!((&records.error, &records.findings), (&None, &vec![]));
+    assert!(records.checked > 0);
+    let unknown = uguisu.unknown_files(Duration::ZERO).await.unwrap();
+    assert_eq!(unknown.findings, Vec::<String>::new());
 }
 
 fn feed(items: &str) -> String {
@@ -359,6 +371,7 @@ async fn archive_flow() {
         "fake audio 1.mp3"
     );
     assert_eq!(uguisu.verify().await.unwrap().ok, 3);
+    assert_consistent(&uguisu).await;
 
     // Removing keeps the files by default; deleting them is an explicit choice.
     uguisu.remove_podcast(id, false).await.unwrap();
@@ -466,6 +479,7 @@ async fn the_best_offered_file_is_archived() {
     );
     let verified = uguisu.verify().await.unwrap();
     assert_eq!((verified.ok, verified.checked), (2, 2));
+    assert_consistent(&uguisu).await;
 }
 
 #[tokio::test]
@@ -560,6 +574,7 @@ async fn replaced_media_is_kept_as_a_new_version() {
     );
 
     assert_eq!(uguisu.verify().await.unwrap().ok, 3);
+    assert_consistent(&uguisu).await;
 }
 
 #[tokio::test]
@@ -742,6 +757,7 @@ async fn published_feed_keeps_the_original_items() {
     uguisu.download_pending().await.unwrap();
     assert_eq!(uguisu.verify().await.unwrap().ok, 5);
     assert_eq!(uguisu.stats().await.unwrap().damaged, 0);
+    assert_consistent(&uguisu).await;
 }
 
 /// A feed split into pages (RFC 5005): every page is read and kept, and a broken page fails
@@ -836,6 +852,7 @@ async fn paged_feeds_are_read_completely() {
     uguisu.refresh(id).await.unwrap();
     assert_eq!(uguisu.episodes(id).await.unwrap().len(), 6);
     assert_eq!(std::fs::read_dir(&snapshots).unwrap().count(), 3);
+    assert_consistent(&uguisu).await;
 }
 
 /// An Atom feed as source: archived like any other feed and published as RSS.
@@ -895,6 +912,7 @@ async fn atom_feeds_are_archived_and_published_as_rss() {
             .unwrap()
             .starts_with("https://archive.example/media/")
     );
+    assert_consistent(&uguisu).await;
 }
 
 /// The address of the podcast's web page is enough: of the feeds it announces, the one with
@@ -1051,6 +1069,7 @@ async fn interrupted_downloads_are_continued() {
     assert!(!metadata_of(&path).join("download.part").exists());
     assert!(!metadata_of(&path).join("download.part.json").exists());
     assert!(uguisu.verify().await.unwrap().corrupt.is_empty());
+    assert_consistent(&uguisu).await;
 }
 
 /// A host that asks for a break gets it: the download is postponed by the time it named and
@@ -1183,6 +1202,7 @@ async fn images_in_show_notes_are_archived() {
         "what could not be archived keeps its source address"
     );
     assert!(uguisu_core::feed::parse(xml.as_bytes()).is_ok());
+    assert_consistent(&uguisu).await;
 }
 
 /// A feed behind a password: the credentials from the feed address also open the media files
@@ -1283,6 +1303,7 @@ async fn feeds_with_credentials_are_archived_without_leaking_them() {
     let xml = rss::build_feed(&podcast, &published, &[], "https://archive.example");
     assert_valid_feed(&xml);
     assert!(!xml.contains("secret"));
+    assert_consistent(&uguisu).await;
 }
 
 /// The archive carries its format version, and a newer archive is not touched.
@@ -1439,6 +1460,7 @@ async fn episode_files_describe_the_archive() {
     let content: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
     assert_eq!(content["format"], 5);
+    assert_consistent(&uguisu).await;
 }
 
 /// The database is only an index: after losing it, a rebuild from the archive publishes the
@@ -1541,6 +1563,7 @@ async fn the_index_is_rebuilt_from_the_archive() {
     uguisu.refresh(id).await.unwrap();
     assert_eq!(uguisu.download_pending().await.unwrap(), 0);
     assert_eq!(before, publish(uguisu.clone(), id).await);
+    assert_consistent(&uguisu).await;
 }
 
 /// With the reserve of free disk space used up, downloads wait instead of filling the disk,
@@ -1672,6 +1695,7 @@ async fn a_damaged_file_is_not_lost_to_a_different_one() {
     );
     let verified = uguisu.verify().await.unwrap();
     assert_eq!(verified.ok, verified.checked);
+    assert_consistent(&uguisu).await;
 }
 
 /// A start date: earlier episodes are listed but not downloaded, do not count as outstanding,
@@ -1819,6 +1843,7 @@ async fn existing_files_are_imported() {
     let republished = uguisu_core::feed::parse(xml.as_bytes()).unwrap();
     assert_eq!(republished.items.len(), 3);
     assert!(xml.contains("Episode 0 - the pilot"));
+    assert_consistent(&uguisu).await;
 }
 
 /// Titles and show notes of the whole archive can be searched.
@@ -2189,6 +2214,7 @@ async fn transcripts_are_searchable() {
         uguisu.search_episodes("bittern", 10).await.unwrap().len(),
         1
     );
+    assert_consistent(&uguisu).await;
 }
 
 /// Copies a directory with everything in it.
@@ -2355,6 +2381,7 @@ async fn archives_of_released_versions_are_upgraded() {
         let uguisu = Uguisu::open(config()).await.unwrap();
         assert_eq!(uguisu.upgrade_archive().await.unwrap(), 2, "{version}");
         assert_eq!(uguisu.verify().await.unwrap().ok, 3, "{version}");
+        assert_consistent(&uguisu).await;
         assert_eq!(uguisu.download_pending().await.unwrap(), 0, "{version}");
         let podcast = uguisu.podcast(podcast_id).await.unwrap().unwrap();
         let published = uguisu.feed_episodes(podcast_id).await.unwrap();
@@ -2388,7 +2415,261 @@ async fn archives_of_released_versions_are_upgraded() {
             "{version}: the rebuilt index publishes the same feed"
         );
         assert_eq!(uguisu.verify().await.unwrap().ok, 3, "{version}");
+        assert_consistent(&uguisu).await;
         uguisu.sync_search_index().await.unwrap();
         assert_eq!(uguisu.search_episodes("bittern", 5).await.unwrap().len(), 1);
     }
+}
+
+/// An archive with `count` downloaded episodes.
+async fn small_archive(count: u32, webhook: Option<String>) -> (tempfile::TempDir, Uguisu, i64) {
+    let items: String = (1..=count)
+        .map(|n| item_with_file(n, &format!("{n}.mp3")))
+        .collect();
+    let base = start_source(Arc::new(Mutex::new(feed(&items)))).await;
+    let data = tempfile::tempdir().unwrap();
+    let mut cfg = Config::new(data.path());
+    cfg.allow_private_networks = true;
+    cfg.min_free_space = 0;
+    cfg.host_pause = Duration::ZERO;
+    cfg.webhook_url = webhook;
+    let uguisu = Uguisu::open(cfg).await.unwrap();
+    let id = uguisu
+        .add_podcast(&format!("{base}/feed.xml"))
+        .await
+        .unwrap();
+    uguisu.download_pending().await.unwrap();
+    (data, uguisu, id)
+}
+
+async fn media_paths(uguisu: &Uguisu) -> Vec<String> {
+    sqlx::query_scalar("SELECT path FROM media_files ORDER BY path")
+        .fetch_all(uguisu.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_quick_check_finds_lost_and_cut_files() {
+    let (_data, uguisu, _) = small_archive(3, None).await;
+    sqlx::query("UPDATE media_files SET verified_at = 1000")
+        .execute(uguisu.pool())
+        .await
+        .unwrap();
+    let result = uguisu.check(CheckKind::Files).await;
+    assert_eq!((result.checked, result.problems), (3, 0));
+    // It does not stand in for the checksum check, which still finds every file due.
+    let untouched: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE verified_at = 1000")
+            .fetch_one(uguisu.pool())
+            .await
+            .unwrap();
+    assert_eq!(untouched, 3);
+
+    let files = media_paths(&uguisu).await;
+    std::fs::remove_file(uguisu.archive_path(&files[0])).unwrap();
+    std::fs::write(uguisu.archive_path(&files[1]), "cut").unwrap();
+    let result = uguisu.check(CheckKind::Files).await;
+    assert_eq!(result.problems, 2, "{:?}", result.findings);
+    assert_eq!(uguisu.stats().await.unwrap().damaged, 2);
+
+    // Both are downloaded again, and the check is content.
+    uguisu.download_pending().await.unwrap();
+    assert_eq!(uguisu.check(CheckKind::Files).await.problems, 0);
+    assert_eq!(uguisu.stats().await.unwrap().damaged, 0);
+}
+
+/// A network share that is not mounted leaves an empty directory. Nothing may be taken for lost
+/// then: the whole archive would be downloaded again.
+#[tokio::test]
+async fn an_absent_archive_is_not_a_lost_one() {
+    for (episodes, marker) in [(6, true), (6, false), (1, true), (1, false)] {
+        let (data, uguisu, _) = small_archive(episodes, None).await;
+        let archive = uguisu.archive_dir();
+        let elsewhere = data.path().join("elsewhere");
+        std::fs::rename(&archive, &elsewhere).unwrap();
+        std::fs::create_dir(&archive).unwrap();
+        if marker {
+            // Uguisu was started meanwhile and took the directory for a new archive.
+            std::fs::copy(elsewhere.join("archive.json"), archive.join("archive.json")).unwrap();
+        }
+        for kind in [
+            CheckKind::Files,
+            CheckKind::Records,
+            CheckKind::Unknown,
+            CheckKind::Content,
+        ] {
+            let result = uguisu.check(kind).await;
+            assert!(result.error.unwrap().contains("mounted"), "{kind:?}");
+            assert_eq!(result.problems, 0);
+        }
+        assert_eq!(uguisu.stats().await.unwrap().damaged, 0);
+
+        std::fs::remove_dir_all(&archive).unwrap();
+        std::fs::rename(&elsewhere, &archive).unwrap();
+        let result = uguisu.check(CheckKind::Files).await;
+        assert_eq!((result.error, result.problems), (None, 0));
+    }
+}
+
+#[tokio::test]
+async fn the_database_check_reads_the_newest_copy() {
+    let (data, uguisu, _) = small_archive(1, None).await;
+    let result = uguisu.check(CheckKind::Database).await;
+    assert_eq!(
+        result.findings,
+        ["backups/: there is no copy of the database"]
+    );
+
+    let copy = uguisu.backup_database().await.unwrap();
+    let result = uguisu.check(CheckKind::Database).await;
+    assert_eq!((result.checked, result.problems), (2, 0), "{result:?}");
+    // The check leaves nothing next to the copy.
+    assert_eq!(
+        std::fs::read_dir(data.path().join("backups"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let sound = std::fs::read(&copy).unwrap();
+    let mut broken = sound.clone();
+    let middle = broken.len() / 2;
+    broken[4096..middle].fill(0xff);
+    std::fs::write(&copy, broken).unwrap();
+    let result = uguisu.check(CheckKind::Database).await;
+    assert!(result.problems > 0);
+    assert!(result.findings[0].starts_with("backups/uguisu-"));
+    std::fs::write(&copy, "").unwrap();
+    assert_eq!(uguisu.check(CheckKind::Database).await.problems, 1);
+}
+
+#[tokio::test]
+async fn descriptive_files_are_compared_with_the_database() {
+    let (_data, uguisu, id) = small_archive(3, None).await;
+    let files = media_paths(&uguisu).await;
+    let metadata: Vec<_> = files
+        .iter()
+        .map(|file| metadata_of(&uguisu.archive_path(file)))
+        .collect();
+    std::fs::remove_file(metadata[0].join("item.xml")).unwrap();
+    std::fs::write(metadata[1].join("episode.json"), "{ cut").unwrap();
+    std::fs::write(metadata[2].join("media.mp3.blake3"), "0000  elsewhere\n").unwrap();
+    let dir = uguisu.podcast(id).await.unwrap().unwrap().dir;
+    std::fs::write(
+        uguisu.archive_path(&format!("{dir}/uguisu.json")),
+        r#"{ "feed_token": "another" }"#,
+    )
+    .unwrap();
+
+    let result = uguisu.check(CheckKind::Records).await;
+    let ends = [
+        "uguisu.json: does not match the database",
+        "item.xml: missing",
+        "episode.json: not readable as JSON",
+        "media.mp3.blake3: does not match the database",
+    ];
+    assert_eq!(result.findings.len(), ends.len(), "{:?}", result.findings);
+    for end in ends {
+        assert!(
+            result.findings.iter().any(|found| found.ends_with(end)),
+            "{end}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_files_are_listed_and_left_alone() {
+    let (_data, uguisu, id) = small_archive(1, None).await;
+    let dir = uguisu.podcast(id).await.unwrap().unwrap().dir;
+    let archive = uguisu.archive_dir();
+    let put = |path: &str, days: u64| {
+        let path = archive.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        let time = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    put("stray.txt", 1);
+    put("Removed show/episodes/a.mp3", 1);
+    put("Removed show/episodes/b.mp3", 1);
+    put(&format!("{dir}/episodes/extra.mp3"), 1);
+    put(&format!("{dir}/episodes/old.mp3.part"), 8);
+    // Work in progress, and what storage devices leave behind.
+    put(&format!("{dir}/episodes/new.mp3.part"), 1);
+    put("@eaDir/x", 1);
+    put(&format!("{dir}/.DS_Store"), 1);
+
+    let result = uguisu.unknown_files(Duration::ZERO).await.unwrap();
+    let mut expected = vec![
+        "Removed show/".to_string(),
+        format!("{dir}/episodes/extra.mp3"),
+        format!("{dir}/episodes/old.mp3.part"),
+        "stray.txt".to_string(),
+    ];
+    let mut found = result.findings.clone();
+    expected.sort();
+    found.sort();
+    assert_eq!(found, expected);
+    assert!(archive.join("stray.txt").exists());
+
+    // The regular check passes over what is only just there: the new directory, not the files.
+    let result = uguisu.check(CheckKind::Unknown).await;
+    assert_eq!(result.problems, 3, "{:?}", result.findings);
+}
+
+#[tokio::test]
+async fn intervals_survive_a_rebuilt_database() {
+    let data = tempfile::tempdir().unwrap();
+    let mut cfg = Config::new(data.path());
+    cfg.verify_interval = None;
+    let uguisu = Uguisu::open(cfg.clone()).await.unwrap();
+    let mut schedule = uguisu.check_schedule().await.unwrap();
+    assert_eq!(
+        CheckKind::ALL.map(|kind| schedule.days(kind)),
+        [1, 7, 7, 30, 0]
+    );
+    schedule.set(CheckKind::Content, 90);
+    schedule.set(CheckKind::Files, 0);
+    uguisu.set_check_schedule(&schedule).await.unwrap();
+    uguisu.pool().close().await;
+    std::fs::remove_file(data.path().join("uguisu.db")).unwrap();
+    let uguisu = Uguisu::open(cfg).await.unwrap();
+    assert_eq!(uguisu.check_schedule().await.unwrap(), schedule);
+}
+
+#[tokio::test]
+async fn findings_of_checks_are_reported_once() {
+    let received: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let receiver = format!("http://{}/", listener.local_addr().unwrap());
+    let sink = received.clone();
+    let app = Router::new().route(
+        "/",
+        axum::routing::post(move |body: String| async move {
+            let document = serde_json::from_str(&body).unwrap();
+            sink.lock().unwrap().push(document);
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (data, uguisu, _) = small_archive(1, Some(receiver)).await;
+
+    uguisu.check(CheckKind::Database).await;
+    uguisu.check(CheckKind::Database).await;
+    std::fs::rename(uguisu.archive_dir(), data.path().join("elsewhere")).unwrap();
+    uguisu.check(CheckKind::Files).await;
+    uguisu.check(CheckKind::Files).await;
+    let documents = received.lock().unwrap();
+    let events: Vec<_> = documents
+        .iter()
+        .map(|document| (document["event"].as_str(), document["check"].as_str()))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            (Some("check.problems"), Some("database")),
+            (Some("check.failed"), Some("files")),
+        ]
+    );
 }

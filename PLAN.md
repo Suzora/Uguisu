@@ -55,6 +55,9 @@ numbers.
 - [x] Episode revisions, keyed by a hash over the whole `<item>`.
 - [x] Episodes removed from a feed are kept and marked.
 - [x] BLAKE3 checksums, `uguisu verify`, and automatic background verification.
+- [x] Regular checks of several kinds with intervals of their own: presence and size, database and
+      its newest copy, descriptive files, unknown files, checksums. They report and never rewrite;
+      an archive that is not mounted is reported as such and marks nothing as lost.
 - [x] Optional versions of replaced media files, per podcast.
 - [x] Attachments: transcripts, chapter files, episode images.
 - [x] Published feeds behind a secret token, with range requests.
