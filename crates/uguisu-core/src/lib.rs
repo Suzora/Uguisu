@@ -4,6 +4,7 @@
 //! media files on disk (hashed) → re-published RSS feed.
 
 pub mod archive;
+pub mod checks;
 pub mod db;
 pub mod feed;
 pub mod http;

@@ -181,6 +181,27 @@ update after the release, unattended.
   run from cron and its result mailed or monitored.
 - Downloads stop while less than `UGUISU_MIN_FREE_GB` (1 by default) is free on the disk.
 
+### Regular checks
+
+Uguisu checks its archive by itself. The settings page has the interval of each check and a button
+to do it at once; the status page shows the results.
+
+| Check | Looks at | Unless set otherwise |
+| --- | --- | --- |
+| Quick check (`files`) | Is every archived file there, with the right size? Contents are read only where something is wrong | every day |
+| Database (`database`) | SQLite's integrity check of `uguisu.db` and of the newest copy in `backups/` | every week |
+| Descriptive files (`records`) | Are `episode.json`, `item.xml`, checksum files, feed snapshots and the like there, and do they match the database? `uguisu reindex` depends on them | every week |
+| Unknown files (`unknown`) | Files and directories in the archive that Uguisu does not know, and partial files older than a week | every month |
+| Checksums (`content`) | Reads every file in full and compares it with its checksum, 25 files at a time, so that each file is read once per interval | `UGUISU_VERIFY_DAYS` (30 days) |
+
+Damaged or missing files are downloaded again while the source offers them. Everything else is only
+reported: a check never deletes or rewrites a file. Files changed within the last hour are not
+reported as unknown. A podcast that was removed while its files were kept shows up as one unknown
+directory.
+
+If the archive as a whole is not there, as when a network share is not mounted, the checks say so
+and mark nothing as missing. They try again after an hour.
+
 ### Notifications
 
 Set `UGUISU_WEBHOOK_URL` to an address, and Uguisu sends it a JSON document by HTTP POST when
@@ -190,6 +211,8 @@ ntfy, Gotify, Home Assistant, a chat webhook behind a small adapter, or a script
 | `event` | When | Further fields |
 | --- | --- | --- |
 | `archive.damaged` | A check found damaged or missing files | `damaged`, `missing` (counts), `damaged_files`, `missing_files` (at most 50 names each) |
+| `check.problems` | The check `database`, `records` or `unknown` found something; sent again only when the findings change | `check`, `problems` (count), `findings` (at most 50) |
+| `check.failed` | A check could not be done, for example because the archive is not mounted; sent once until it works again | `check`, `error` |
 | `feed.failing` | Fetching a feed failed three times in a row; sent once | `podcast` (`id`, `title`, `feed`), `error` |
 | `feed.recovered` | A feed reported as failing works again | `podcast` |
 | `test` | "Send a test notification" on the settings page | none |

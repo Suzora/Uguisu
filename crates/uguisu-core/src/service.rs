@@ -32,6 +32,18 @@ async fn write_archive_marker(path: &Path, format: u64) -> Result<()> {
     let content = serde_json::json!({ "format": format, "software": "Uguisu" });
     write_atomic(path, &serde_json::to_vec_pretty(&content)?).await
 }
+
+/// Name of the file that holds a state of an episode's feed entry: the `current` one, or an
+/// earlier one with the time it was first seen.
+pub(crate) fn revision_file_name(seen_at: i64, hash: &str, current: &str) -> String {
+    if hash == current {
+        return "item.xml".to_string();
+    }
+    let stamp =
+        crate::util::format_utc(seen_at, "%Y%m%dT%H%M%SZ").unwrap_or_else(|| seen_at.to_string());
+    format!("item-{stamp}-{}.xml", &hash[..hash.len().min(8)])
+}
+
 const MAX_FEED_BYTES: usize = 64 * 1024 * 1024;
 /// Upper bound for the pages of one feed (RFC 5005); far beyond what real feeds use.
 const MAX_FEED_PAGES: usize = 500;
@@ -128,7 +140,8 @@ pub struct Config {
     /// How often each feed is checked for changes.
     pub refresh_interval: Duration,
     pub download_concurrency: usize,
-    /// Every archived file is re-hashed at least this often. `None` disables the automatic check.
+    /// Every archived file is re-hashed at least this often, unless another interval is chosen
+    /// on the settings page. `None` disables the automatic check.
     pub verify_interval: Option<Duration>,
     /// Shortest time between two requests to the same host, so that archiving a long feed
     /// does not look like an attack to its server.
@@ -175,6 +188,13 @@ impl VerifyReport {
         self.ok += other.ok;
         self.corrupt.extend(other.corrupt);
         self.missing.extend(other.missing);
+    }
+
+    /// The paths of the damaged and the missing files.
+    pub(crate) fn into_damaged(self) -> Vec<String> {
+        let mut files = self.corrupt;
+        files.extend(self.missing);
+        files
     }
 }
 
@@ -256,7 +276,7 @@ struct PendingAttachment {
 
 /// The two tables that hold archived files.
 #[derive(Clone, Copy)]
-enum Files {
+pub(crate) enum Files {
     Media,
     Attachments,
 }
@@ -305,6 +325,7 @@ struct Inner {
     /// downloaded side by side; without it, a run that read the list of transcripts before the
     /// others were done could write its choice last and replace the cleaner one.
     transcript_index: tokio::sync::Mutex<()>,
+    checks: crate::checks::Checks,
 }
 
 /// Midnight (UTC) of the current day: the start date of a podcast added with "only episodes
@@ -477,6 +498,7 @@ impl Uguisu {
                 search_cache: Mutex::new(search::SearchCache::default()),
                 hosts: Mutex::new(HashMap::new()),
                 transcript_index: tokio::sync::Mutex::new(()),
+                checks: Default::default(),
             }),
         })
     }
@@ -557,6 +579,10 @@ impl Uguisu {
         &self.inner.cfg
     }
 
+    pub(crate) fn checks(&self) -> &crate::checks::Checks {
+        &self.inner.checks
+    }
+
     pub fn archive_dir(&self) -> PathBuf {
         self.inner.cfg.data_dir.join("archive")
     }
@@ -599,7 +625,7 @@ impl Uguisu {
 
     /// What `uguisu.json` in the archive root holds: the settings of this installation that a
     /// rebuilt index must find again.
-    async fn installation_settings(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub(crate) async fn installation_settings(&self) -> serde_json::Map<String, serde_json::Value> {
         let file = self.archive_dir().join("uguisu.json");
         match tokio::fs::read(&file).await {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
@@ -607,7 +633,11 @@ impl Uguisu {
         }
     }
 
-    async fn write_installation_setting(&self, key: &str, value: serde_json::Value) -> Result<()> {
+    pub(crate) async fn write_installation_setting(
+        &self,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<()> {
         let mut settings = self.installation_settings().await;
         settings.insert(key.to_string(), value);
         write_atomic(
@@ -1394,13 +1424,7 @@ impl Uguisu {
         let mut revision_list = Vec::with_capacity(revisions.len());
         for (seen_at, hash, raw_xml) in &revisions {
             // Not simply the last one: a publisher can also return to an earlier state.
-            let name = if *hash == episode.meta_hash {
-                "item.xml".to_string()
-            } else {
-                let stamp = crate::util::format_utc(*seen_at, "%Y%m%dT%H%M%SZ")
-                    .unwrap_or_else(|| seen_at.to_string());
-                format!("item-{stamp}-{}.xml", &hash[..hash.len().min(8)])
-            };
+            let name = revision_file_name(*seen_at, hash, &episode.meta_hash);
             let path = episode_dir.join(&name);
             // The current entry is written by whoever changed it; here only what is missing.
             if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
@@ -2841,29 +2865,23 @@ impl Uguisu {
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }
         });
-        if let Some(interval) = self.inner.cfg.verify_interval {
-            let this = self.clone();
-            tokio::spawn(async move {
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                // The start has enough to do; the checks can wait a minute.
+                tokio::time::sleep(Duration::from_secs(60)).await;
                 loop {
-                    // Small batches keep the disk free for downloads and playback.
-                    match this.verify_due(interval, 25).await {
-                        Ok(report) if report.checked > 0 => {
-                            tracing::info!(
-                                checked = report.checked,
-                                damaged = report.corrupt.len() + report.missing.len(),
-                                "integrity check"
-                            );
-                            if report.checked == 25 {
-                                continue;
-                            }
+                    match this.run_due_checks().await {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(e) => {
+                            tracing::error!("the regular checks failed: {e:#}");
+                            break;
                         }
-                        Ok(_) => {}
-                        Err(e) => tracing::error!("integrity check failed: {e:#}"),
                     }
-                    tokio::time::sleep(Duration::from_secs(600)).await;
                 }
-            });
-        }
+            }
+        });
         let this = self.clone();
         tokio::spawn(async move {
             loop {
@@ -2923,7 +2941,7 @@ impl Uguisu {
         Ok(report)
     }
 
-    async fn verify_files(
+    pub(crate) async fn verify_files(
         &self,
         table: Files,
         files: Vec<(i64, String, String)>,
@@ -2944,6 +2962,7 @@ impl Uguisu {
                     "corrupt"
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    self.ensure_archive_present().await?;
                     tracing::error!(file = %relative, "archived file is missing");
                     report.missing.push(relative);
                     "missing"
@@ -3043,7 +3062,7 @@ impl Uguisu {
 
     /// Sends a notification if an address is configured. A notification that cannot be
     /// delivered is logged and otherwise ignored: it must never stop the work it reports on.
-    async fn notify(&self, event: &str, text: String, details: serde_json::Value) {
+    pub(crate) async fn notify(&self, event: &str, text: String, details: serde_json::Value) {
         if self.inner.cfg.webhook_url.is_none() {
             return;
         }

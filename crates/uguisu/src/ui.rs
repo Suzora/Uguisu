@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use maud::{DOCTYPE, Markup, html};
+use uguisu_core::checks::{CheckKind, CheckSchedule, CheckState, INTERVALS};
 use uguisu_core::model::{EpisodeView, Podcast, PodcastSummary, Stats};
 use uguisu_core::rss::media_url;
 use uguisu_core::search::{Provider, SearchHit};
@@ -299,6 +300,8 @@ pub struct StatusReport<'a> {
     pub damaged: &'a [uguisu_core::model::DamagedFile],
     /// Media downloads running at this moment.
     pub downloads: &'a [uguisu_core::service::ActiveDownload],
+    /// The regular checks with their last results.
+    pub checks: &'a [CheckState],
     /// The latest log lines, the newest first.
     pub log: &'a [crate::logbook::LogLine],
     pub free_space: Option<u64>,
@@ -309,6 +312,114 @@ impl StatusReport<'_> {
     fn space_low(&self) -> bool {
         self.free_space
             .is_some_and(|free| self.reserve > 0 && free < self.reserve)
+    }
+}
+
+fn check_name(kind: CheckKind) -> &'static str {
+    match kind {
+        CheckKind::Files => "Quick check",
+        CheckKind::Database => "Database",
+        CheckKind::Records => "Descriptive files",
+        CheckKind::Unknown => "Unknown files",
+        CheckKind::Content => "Checksums",
+    }
+}
+
+fn check_description(kind: CheckKind) -> &'static str {
+    match kind {
+        CheckKind::Files => "Is every archived file there, and does it have the right size?",
+        CheckKind::Database => "Are the database and its newest copy sound?",
+        CheckKind::Records => {
+            "Are the files that describe the archive there, and do they match the database? They are needed to rebuild a lost database."
+        }
+        CheckKind::Unknown => {
+            "Is there anything in the archive that Uguisu does not know? Nothing is deleted."
+        }
+        CheckKind::Content => {
+            "Does every archived file still have the content it was downloaded with? Reads every file in full, a few at a time."
+        }
+    }
+}
+
+fn interval_name(days: u32) -> String {
+    match days {
+        0 => t("Off").to_string(),
+        1 => t("Every day").to_string(),
+        7 => t("Every week").to_string(),
+        30 => t("Every month").to_string(),
+        365 => t("Every year").to_string(),
+        days => t("Every {} days").replace("{}", &days.to_string()),
+    }
+}
+
+/// Whether a check found something that needs attention. Unknown files do not: they may be
+/// there on purpose. Damaged files are listed by themselves.
+fn check_needs_attention(check: &CheckState) -> bool {
+    check.days > 0
+        && check.last.as_ref().is_some_and(|last| {
+            last.error.is_some()
+                || (last.problems > 0
+                    && matches!(check.kind, CheckKind::Database | CheckKind::Records))
+        })
+}
+
+/// The state of every regular check, one line each. `damaged`: files known to be damaged.
+fn check_list(checks: &[CheckState], damaged: usize, oldest_check: Option<i64>) -> Markup {
+    html! {
+        section #checks .panel {
+            h2 { (t("Regular checks")) }
+            ul.file-list {
+                @for check in checks {
+                    @let last = check.last.as_ref();
+                    @let problems = match check.kind {
+                        CheckKind::Content => damaged as u64,
+                        // What it found may have been downloaded again since.
+                        CheckKind::Files => last.map_or(0, |last| last.problems.min(damaged as u64)),
+                        _ => last.map_or(0, |last| last.problems),
+                    };
+                    li {
+                        div {
+                            (t(check_name(check.kind)))
+                            div.muted.small {
+                                (interval_name(check.days))
+                                @if check.kind == CheckKind::Content {
+                                    @if let Some(oldest) = oldest_check {
+                                        " · " (t("oldest check")) " " (format_date(oldest))
+                                    }
+                                } @else if let Some(last) = last {
+                                    " · " (t("last")) " " (format_datetime(last.finished_at))
+                                    @if last.error.is_none() {
+                                        " · " (last.checked) " " (t("checked"))
+                                    }
+                                }
+                                @if let Some(next) = check.next_at.filter(|next| *next > 0) {
+                                    " · " (t("next")) " " (format_datetime(next))
+                                }
+                            }
+                            @if let Some(error) = last.and_then(|last| last.error.as_deref()) {
+                                div.small { (error) }
+                            }
+                        }
+                        @if check.running {
+                            span.pill.is-busy { (t("Running")) }
+                        } @else if last.is_some_and(|last| last.error.is_some()) {
+                            span.pill.is-error { (t("Not possible")) }
+                        } @else if problems > 0 {
+                            span class=(if check.kind == CheckKind::Unknown { "pill is-warn" } else { "pill is-error" }) {
+                                (problems) " " (t("found"))
+                            }
+                        } @else if last.is_some() || (check.kind == CheckKind::Content && oldest_check.is_some()) {
+                            span.pill.is-ok { (t("In order")) }
+                        } @else if check.days == 0 {
+                            span.pill { (t("Off")) }
+                        } @else {
+                            span.pill { (t("Not done yet")) }
+                        }
+                    }
+                }
+            }
+            p.small { a href="/settings#checks" { (t("Change intervals or check now")) } }
+        }
     }
 }
 
@@ -326,6 +437,7 @@ pub fn status_page(status: &StatusReport) -> Markup {
     let all_well = feed_errors.is_empty()
         && status.problems.is_empty()
         && status.damaged.is_empty()
+        && !status.checks.iter().any(check_needs_attention)
         && !status.space_low();
     shell(
         "Status",
@@ -351,6 +463,24 @@ pub fn status_page(status: &StatusReport) -> Markup {
                                     span.muted.small { (t("last tried ")) (format_datetime(checked)) }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Damaged and missing files have a list of their own below.
+            @for check in status.checks.iter().filter(|check| !matches!(check.kind, CheckKind::Files | CheckKind::Content)) {
+                @if let Some(last) = check.last.as_ref().filter(|last| !last.findings.is_empty()) {
+                    section.panel {
+                        h2 { (t("Found by a check:")) " " (t(check_name(check.kind))) }
+                        @if check.kind == CheckKind::Unknown {
+                            p.muted.small { (t("Uguisu does not know these files and leaves them alone. Folders of podcasts that were removed while their files were kept are listed, too.")) }
+                        }
+                        ul.file-list {
+                            @for finding in &last.findings { li { div { code { (finding) } } } }
+                        }
+                        @if last.problems > last.findings.len() as u64 {
+                            p.muted.small { (t("… and {} more").replace("{}", &(last.problems - last.findings.len() as u64).to_string())) }
                         }
                     }
                 }
@@ -492,6 +622,8 @@ pub fn status_live(status: &StatusReport) -> Markup {
                 }
             }
 
+            (check_list(status.checks, status.damaged.len(), status.stats.oldest_check))
+
             section.panel {
                 h2 { (t("Log")) }
                 @if status.log.is_empty() {
@@ -581,6 +713,7 @@ pub enum Notice<'a> {
 pub fn settings_page(
     sessions: i64,
     defaults: uguisu_core::model::NewPodcastDefaults,
+    checks: &CheckSchedule,
     webhook: Option<&str>,
     notice: Option<Notice>,
     error: Option<&str>,
@@ -683,6 +816,32 @@ pub fn settings_page(
                             (t("Start it with ")) code { "UGUISU_WEBHOOK_URL" } (t(" set to the address that should receive the reports."))
                         }
                     }
+                }
+                section #checks .panel {
+                    h2 { (t("Regular checks")) }
+                    form.stack method="post" action="/settings/checks" {
+                        @for kind in CheckKind::ALL {
+                            @let days = checks.days(kind);
+                            div.stack {
+                                label { (t(check_name(kind)))
+                                    select name=(kind.key()) aria-describedby=(format!("about-{}", kind.key())) {
+                                        @for choice in INTERVALS {
+                                            option value=(choice) selected[choice == days] { (interval_name(choice)) }
+                                        }
+                                        // An interval set with UGUISU_VERIFY_DAYS can be any number.
+                                        @if !INTERVALS.contains(&days) {
+                                            option value=(days) selected { (interval_name(days)) }
+                                        }
+                                    }
+                                }
+                                p.muted.small id=(format!("about-{}", kind.key())) { (t(check_description(kind))) }
+                                button.button type="submit" formaction=(format!("/checks/{}", kind.key()))
+                                    aria-label=(format!("{}: {}", t("Check now"), t(check_name(kind)))) { (t("Check now")) }
+                            }
+                        }
+                        button.button.is-primary type="submit" { (t("Save")) }
+                    }
+                    p.muted.small { (t("Results are on the status page.")) }
                 }
             }
         },
@@ -1606,6 +1765,19 @@ pub fn episode_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The test in `i18n` sees only texts written inside `t()`.
+    #[tokio::test]
+    async fn names_of_checks_are_translated() {
+        crate::i18n::scope(Lang::De, async {
+            for kind in CheckKind::ALL {
+                for text in [check_name(kind), check_description(kind)] {
+                    assert_ne!(t(text), text);
+                }
+            }
+        })
+        .await;
+    }
 
     #[test]
     fn changes_between_feed_entries() {

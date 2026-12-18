@@ -10,9 +10,23 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 - The status page is live: it renews itself every three seconds and shows the running downloads
   with how far each has come, and the latest log lines of Uguisu (info and above, up to 100,
   newest first). The log lines are kept in memory since the start, independent of `RUST_LOG`.
+- Regular checks of several kinds, each with its own interval (settings page) and a button to do
+  it now: a quick check for missing and cut files (every day), the database and its newest copy
+  (every week), the files that describe the archive (every week), unknown files in the archive
+  (every month), and the checksum check there was before. The status page shows when each was
+  done, when it is next due and what it found. Nothing in the archive is deleted or rewritten.
+- Notifications `check.problems` and `check.failed`.
+
+### Changed
+
+- An interval for the checksum check chosen on the settings page takes the place of
+  `UGUISU_VERIFY_DAYS`. Until one is saved there, the variable counts as before.
 
 ### Fixed
 
+- An archive that is not there as a whole, such as a network share that is not mounted, is no
+  longer taken for an archive whose files are all lost. Before, the checksum check marked them as
+  missing and they were downloaded again. Checks and `uguisu verify` now stop with an error.
 - Three log messages could contain the user name and password of a feed address: a feed that
   could not be added, a failed import and a failed attachment download. They are now left out.
 
