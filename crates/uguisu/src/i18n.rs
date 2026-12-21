@@ -188,6 +188,13 @@ const GERMAN: &[(&str, &str)] = &[
     (" so far.", " bisher."),
     // Status
     ("Everything is in order.", "Alles ist in Ordnung."),
+    ("Renew every", "Aktualisieren alle"),
+    (" (default)", " (Standard)"),
+    ("Custom…", "Eigener Wert…"),
+    ("Custom interval", "Eigenes Intervall"),
+    ("Unit", "Einheit"),
+    ("Apply", "Übernehmen"),
+    ("From 100 ms to 1 h", "Von 100 ms bis 1 h"),
     ("Downloading now", "Werden geladen"),
     (
         "Nothing is being downloaded at the moment.",

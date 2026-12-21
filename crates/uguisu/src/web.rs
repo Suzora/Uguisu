@@ -33,6 +33,9 @@ pub struct AppState {
     login_guard: std::sync::Arc<std::sync::Mutex<LoginGuard>>,
     /// The language of the interface, read from the database at the first request.
     language: std::sync::Arc<std::sync::OnceLock<std::sync::Mutex<Lang>>>,
+    /// How often the status page renews itself, in milliseconds; read from the database at
+    /// the first request.
+    status_refresh: std::sync::Arc<std::sync::OnceLock<std::sync::atomic::AtomicU64>>,
     /// Signing in through an OpenID Connect provider, if set up.
     pub oidc: Option<std::sync::Arc<crate::oidc::Oidc>>,
 }
@@ -44,6 +47,7 @@ impl AppState {
             base_url,
             login_guard: Default::default(),
             language: Default::default(),
+            status_refresh: Default::default(),
             oidc: None,
         }
     }
@@ -172,6 +176,7 @@ pub fn router(state: AppState) -> Router {
         .route("/find", get(find))
         .route("/status", get(status_page))
         .route("/status/live", get(status_live))
+        .route("/status/refresh", post(change_status_refresh))
         .route("/status/retry", post(retry_all))
         .route(
             "/podcasts/{id}/episodes/{episode_id}/retry",
@@ -599,6 +604,73 @@ async fn status_live(State(state): State<AppState>) -> AppResult {
     status_view(&state, ui::status_live).await
 }
 
+/// Where the interval of the status page is kept in the database.
+const STATUS_REFRESH_KEY: &str = "status_refresh_ms";
+
+/// How often the status page renews itself, in milliseconds.
+async fn status_refresh(state: &AppState) -> u64 {
+    use std::sync::atomic::Ordering;
+    if let Some(ms) = state.status_refresh.get() {
+        return ms.load(Ordering::Relaxed);
+    }
+    let stored = uguisu_core::db::get_setting(state.app.pool(), STATUS_REFRESH_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|ms| ms.parse::<u64>().ok())
+        .map(|ms| ms.clamp(ui::REFRESH_MIN_MS, ui::REFRESH_MAX_MS))
+        .unwrap_or(ui::REFRESH_DEFAULT_MS);
+    state
+        .status_refresh
+        .get_or_init(|| std::sync::atomic::AtomicU64::new(stored))
+        .load(Ordering::Relaxed)
+}
+
+#[derive(Deserialize)]
+struct StatusRefreshForm {
+    /// A preset in milliseconds, or `custom`.
+    interval: String,
+    amount: Option<String>,
+    unit: Option<String>,
+}
+
+/// Saves how often the status page renews itself. A custom value outside of 100 ms to 1 h is
+/// moved to the nearest end of that range.
+async fn change_status_refresh(
+    State(state): State<AppState>,
+    Form(form): Form<StatusRefreshForm>,
+) -> AppResult {
+    let ms = if form.interval == "custom" {
+        let amount = form
+            .amount
+            .as_deref()
+            .and_then(|amount| amount.trim().replace(',', ".").parse::<f64>().ok())
+            .filter(|amount| amount.is_finite() && *amount > 0.0);
+        let length = ui::REFRESH_UNITS
+            .iter()
+            .find(|(name, _)| Some(*name) == form.unit.as_deref())
+            .map(|(_, length)| *length);
+        match (amount, length) {
+            (Some(amount), Some(length)) => (amount * length as f64).round() as u64,
+            // Nothing usable was entered: the interval stays as it was.
+            _ => return Ok(see_other("/status")),
+        }
+    } else {
+        form.interval
+            .parse::<u64>()
+            .ok()
+            .filter(|ms| ui::REFRESH_PRESETS.contains(ms))
+            .ok_or(AppError::NotFound)?
+    }
+    .clamp(ui::REFRESH_MIN_MS, ui::REFRESH_MAX_MS);
+    uguisu_core::db::set_setting(state.app.pool(), STATUS_REFRESH_KEY, &ms.to_string()).await?;
+    state
+        .status_refresh
+        .get_or_init(|| std::sync::atomic::AtomicU64::new(ms))
+        .store(ms, std::sync::atomic::Ordering::Relaxed);
+    Ok(see_other("/status"))
+}
+
 async fn status_view(state: &AppState, view: fn(&ui::StatusReport) -> Markup) -> AppResult {
     let app = &state.app;
     let podcasts = app.podcasts().await?;
@@ -618,6 +690,7 @@ async fn status_view(state: &AppState, view: fn(&ui::StatusReport) -> Markup) ->
         log: &log,
         free_space: app.free_space(),
         reserve: app.space_reserve(),
+        refresh_ms: status_refresh(state).await,
     }))
     .into_response())
 }
@@ -1522,6 +1595,14 @@ mod tests {
         (data, router, "/feed/secret-token.xml".to_string())
     }
 
+    /// A fresh router on an existing archive, as after a restart.
+    async fn router_for(path: &std::path::Path) -> Router {
+        let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(path))
+            .await
+            .unwrap();
+        router(AppState::new(app, None))
+    }
+
     /// A router like [`archive`]'s, with signing in through the test provider.
     async fn archive_with_provider(
         provider: &crate::oidc::tests::Provider,
@@ -2077,6 +2158,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_status_page_renews_itself_as_often_as_chosen() {
+        let (data, router, _) = archive().await;
+        let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(data.path()))
+            .await
+            .unwrap();
+        let session = crate::auth::create_session(app.pool()).await.unwrap();
+        let send = |router: Router, request: axum::http::request::Builder, body: &'static str| {
+            let request = request
+                .header(header::COOKIE, format!("uguisu_session={session}"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::from(body))
+                .unwrap();
+            router.oneshot(request)
+        };
+        let trigger = |router: Router| {
+            let request = send(router, Request::get("/status/live"), "");
+            async move {
+                let fragment = body_text(request.await.unwrap()).await;
+                let start = fragment.find("every ").unwrap() + 6;
+                let end = start + fragment[start..].find("ms").unwrap();
+                fragment[start..end].parse::<u64>().unwrap()
+            }
+        };
+        let choose = |router: Router, body: &'static str| {
+            let request = send(router, Request::post("/status/refresh"), body);
+            async move { request.await.unwrap().status() }
+        };
+
+        assert_eq!(trigger(router.clone()).await, 5_000, "the default");
+        let page = body_text(
+            send(router.clone(), Request::get("/status"), "")
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            page.contains(r#"<option value="5000" selected>5 s (default)</option>"#),
+            "{page}"
+        );
+
+        // A preset, and only a preset, can be chosen directly.
+        assert_eq!(
+            choose(router.clone(), "interval=250").await,
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(trigger(router.clone()).await, 250);
+        assert_eq!(
+            choose(router.clone(), "interval=1234").await,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(trigger(router.clone()).await, 250);
+
+        // A custom value in any unit, kept within 100 ms and an hour.
+        for (body, expected) in [
+            ("interval=custom&amount=1.5&unit=s", 1_500),
+            ("interval=custom&amount=7&unit=min", 420_000),
+            ("interval=custom&amount=20&unit=ms", 100),
+            ("interval=custom&amount=3&unit=h", 3_600_000),
+            // Nothing usable changes nothing.
+            ("interval=custom&amount=-2&unit=s", 3_600_000),
+            ("interval=custom&amount=2&unit=days", 3_600_000),
+        ] {
+            assert_eq!(choose(router.clone(), body).await, StatusCode::SEE_OTHER);
+            assert_eq!(trigger(router.clone()).await, expected, "{body}");
+        }
+        assert_eq!(
+            choose(router.clone(), "interval=custom&amount=1.5&unit=s").await,
+            StatusCode::SEE_OTHER
+        );
+        let page = body_text(
+            send(router.clone(), Request::get("/status"), "")
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            page.contains(r#"<option value="custom" selected>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"value="1500""#),
+            "shown in the largest whole unit: {page}"
+        );
+
+        // The choice survives a restart.
+        let restarted = router_for(data.path()).await;
+        assert_eq!(trigger(restarted).await, 1_500);
+    }
+
+    #[tokio::test]
     async fn the_password_can_be_changed_and_devices_signed_out() {
         let (data, router, _) = archive().await;
         let app = uguisu_core::Uguisu::open(uguisu_core::Config::new(data.path()))
@@ -2503,8 +2675,8 @@ mod tests {
         assert!(fragment.contains("a line for the live status from https://example.org/feed"));
         assert!(!fragment.contains("ann:pw"));
         assert!(fragment.contains("Nothing is being downloaded at the moment."));
-        // Without running downloads the fragment renews itself at the slower pace.
-        assert!(fragment.contains(r#"hx-trigger="every 3s""#));
+        // Unless something else was chosen, the fragment renews itself every five seconds.
+        assert!(fragment.contains(r#"hx-trigger="every 5000ms""#));
 
         // The whole page carries the fragment, with the retry form outside of it.
         let page = body_text(live("/status").await.unwrap()).await;
@@ -2582,6 +2754,7 @@ mod tests {
             log: &[],
             free_space: None,
             reserve: 0,
+            refresh_ms: ui::REFRESH_DEFAULT_MS,
         })
         .into_string();
         assert!(html.contains(r#"<progress max="10485760" value="5242880">"#));

@@ -154,7 +154,8 @@ The promise "readable without Uguisu" is made good and tested.
       by side are indexed one at a time, so that this choice holds.
 - [x] Overview: running, waiting and failed downloads, state of verification, disk usage.
 - [x] Live status: the figures, the running downloads with their progress and the latest log
-      lines renew themselves every three seconds.
+      lines renew themselves, every five seconds unless another interval (100 ms to 1 h) is
+      chosen on the page.
 - [x] Settings: change the password, sign out other devices.
 - [x] Settings: defaults for new podcasts.
 - [x] German and English, chosen in the settings. Error messages that come from feeds, servers

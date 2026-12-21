@@ -22,7 +22,15 @@
   });
 
   document.addEventListener("change", function (event) {
-    if (event.target.matches("[data-autosubmit]")) event.target.form.submit();
+    var field = event.target;
+    if (!field.matches("[data-autosubmit]")) return;
+    // A choice that needs more input, such as a custom interval, waits for its button.
+    if (field.value === field.getAttribute("data-autosubmit-skip")) {
+      var next = field.form.querySelector("input:not([type=hidden])");
+      if (next) next.focus();
+      return;
+    }
+    field.form.submit();
   });
 
   document.addEventListener("submit", function (event) {

@@ -306,6 +306,69 @@ pub struct StatusReport<'a> {
     pub log: &'a [crate::logbook::LogLine],
     pub free_space: Option<u64>,
     pub reserve: u64,
+    /// How often the live part renews itself, in milliseconds.
+    pub refresh_ms: u64,
+}
+
+/// How often the status page renews itself unless something else was chosen: 5 seconds.
+pub const REFRESH_DEFAULT_MS: u64 = 5_000;
+/// The shortest interval that can be chosen. A renewal that is still running is not started
+/// again, so a short interval never piles up requests.
+pub const REFRESH_MIN_MS: u64 = 100;
+/// The longest interval that can be chosen: one hour.
+pub const REFRESH_MAX_MS: u64 = 3_600_000;
+/// The intervals offered on the status page, in milliseconds.
+pub const REFRESH_PRESETS: [u64; 11] = [
+    250, 500, 1_000, 2_000, 5_000, 10_000, 30_000, 60_000, 300_000, 900_000, 3_600_000,
+];
+/// The units a custom interval can be given in, with their length in milliseconds.
+pub const REFRESH_UNITS: [(&str, u64); 4] =
+    [("ms", 1), ("s", 1_000), ("min", 60_000), ("h", 3_600_000)];
+
+/// An interval in the largest unit that expresses it in whole numbers: `250 ms`, `5 s`, `1 h`.
+pub fn refresh_parts(ms: u64) -> (u64, &'static str) {
+    REFRESH_UNITS
+        .iter()
+        .rev()
+        .find(|(_, length)| ms.is_multiple_of(*length))
+        .map(|(unit, length)| (ms / length, *unit))
+        .unwrap_or((ms, "ms"))
+}
+
+fn format_refresh(ms: u64) -> String {
+    let (amount, unit) = refresh_parts(ms);
+    format!("{amount} {unit}")
+}
+
+/// The choice of how often the live part of the status page renews itself.
+fn refresh_form(current: u64) -> Markup {
+    let custom = !REFRESH_PRESETS.contains(&current);
+    let (amount, unit) = refresh_parts(current);
+    html! {
+        form.inline.refresh method="post" action="/status/refresh" {
+            label for="refresh-interval" { (t("Renew every")) }
+            select #refresh-interval name="interval" data-autosubmit data-autosubmit-skip="custom" {
+                @for preset in REFRESH_PRESETS {
+                    option value=(preset) selected[!custom && preset == current] {
+                        (format_refresh(preset))
+                        @if preset == REFRESH_DEFAULT_MS { (t(" (default)")) }
+                    }
+                }
+                option value="custom" selected[custom] { (t("Custom…")) }
+            }
+            span.refresh-custom {
+                input type="number" name="amount" min="0" step="any" value=(amount)
+                    title=(t("From 100 ms to 1 h"))
+                    aria-label=(t("Custom interval"));
+                select name="unit" aria-label=(t("Unit")) {
+                    @for (name, _) in REFRESH_UNITS {
+                        option value=(name) selected[name == unit] { (name) }
+                    }
+                }
+            }
+            button.button type="submit" { (t("Apply")) }
+        }
+    }
 }
 
 impl StatusReport<'_> {
@@ -443,7 +506,10 @@ pub fn status_page(status: &StatusReport) -> Markup {
         "Status",
         "status",
         html! {
-            h1 { (t("Status")) }
+            div.status-head {
+                h1 { (t("Status")) }
+                (refresh_form(status.refresh_ms))
+            }
             @if all_well {
                 p.notice role="status" { (t("Everything is in order.")) }
             }
@@ -542,9 +608,8 @@ pub fn status_page(status: &StatusReport) -> Markup {
     )
 }
 
-/// The part of the status page that renews itself: the figures, the running downloads and the
-/// latest log lines. While something is being downloaded it renews itself every second, so the
-/// progress moves smoothly; otherwise every few seconds.
+/// The part of the status page that renews itself, as often as chosen on the page: the figures,
+/// the running downloads and the latest log lines.
 pub fn status_live(status: &StatusReport) -> Markup {
     let waiting: i64 = status.podcasts.iter().map(|p| p.pending_count).sum();
     let gave_up = status
@@ -553,12 +618,9 @@ pub fn status_live(status: &StatusReport) -> Markup {
         .filter(|problem| problem.download_attempts >= 5)
         .count();
     let space_low = status.space_low();
-    // The fragment replaces itself, so the interval follows whether downloads are running.
-    let trigger = if status.downloads.is_empty() {
-        "every 3s"
-    } else {
-        "every 1s"
-    };
+    // htmx reads whole milliseconds; the fragment replaces itself, so a changed interval
+    // applies with the next renewal.
+    let trigger = format!("every {}ms", status.refresh_ms);
     html! {
         div #live hx-get="/status/live" hx-trigger=(trigger) hx-swap="outerHTML" {
             section.stats {

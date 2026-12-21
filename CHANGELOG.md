@@ -7,9 +7,10 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ### Changed
 
-- The status page renews itself every second while something is being downloaded, so the
-  progress of running downloads moves smoothly; otherwise it stays at every three seconds. The
-  log keeps its scroll position when the page renews itself.
+- How often the status page renews itself can be chosen on the page: presets from 250 ms to one
+  hour, or a custom value from 100 ms to one hour in ms, s, min or h. The default is now five
+  seconds instead of three. The choice is kept in the database and survives restarts. The log
+  keeps its scroll position when the page renews itself.
 
 ## 0.7.0
 
