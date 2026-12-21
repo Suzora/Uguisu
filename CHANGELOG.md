@@ -5,7 +5,11 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- The status page renews itself every second while something is being downloaded, so the
+  progress of running downloads moves smoothly; otherwise it stays at every three seconds. The
+  log keeps its scroll position when the page renews itself.
 
 ## 0.7.0
 

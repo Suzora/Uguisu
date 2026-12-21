@@ -2503,6 +2503,8 @@ mod tests {
         assert!(fragment.contains("a line for the live status from https://example.org/feed"));
         assert!(!fragment.contains("ann:pw"));
         assert!(fragment.contains("Nothing is being downloaded at the moment."));
+        // Without running downloads the fragment renews itself at the slower pace.
+        assert!(fragment.contains(r#"hx-trigger="every 3s""#));
 
         // The whole page carries the fragment, with the retry form outside of it.
         let page = body_text(live("/status").await.unwrap()).await;

@@ -542,8 +542,9 @@ pub fn status_page(status: &StatusReport) -> Markup {
     )
 }
 
-/// The part of the status page that renews itself every few seconds: the figures, the running
-/// downloads and the latest log lines.
+/// The part of the status page that renews itself: the figures, the running downloads and the
+/// latest log lines. While something is being downloaded it renews itself every second, so the
+/// progress moves smoothly; otherwise every few seconds.
 pub fn status_live(status: &StatusReport) -> Markup {
     let waiting: i64 = status.podcasts.iter().map(|p| p.pending_count).sum();
     let gave_up = status
@@ -552,8 +553,14 @@ pub fn status_live(status: &StatusReport) -> Markup {
         .filter(|problem| problem.download_attempts >= 5)
         .count();
     let space_low = status.space_low();
+    // The fragment replaces itself, so the interval follows whether downloads are running.
+    let trigger = if status.downloads.is_empty() {
+        "every 3s"
+    } else {
+        "every 1s"
+    };
     html! {
-        div #live hx-get="/status/live" hx-trigger="every 3s" hx-swap="outerHTML" {
+        div #live hx-get="/status/live" hx-trigger=(trigger) hx-swap="outerHTML" {
             section.stats {
                 div.stat {
                     span.stat-value { (status.downloads.len()) }

@@ -29,4 +29,19 @@
     var message = event.target.getAttribute("data-confirm");
     if (message && !window.confirm(message)) event.preventDefault();
   });
+
+  // The live part of the status page replaces itself every few seconds; keep the place in the
+  // log so that reading older lines is not interrupted.
+  var logScroll = null;
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    if (event.detail.target.id !== "live") return;
+    var log = event.detail.target.querySelector(".log");
+    logScroll = log ? log.scrollTop : null;
+  });
+  document.addEventListener("htmx:afterSettle", function () {
+    if (logScroll === null) return;
+    var log = document.querySelector("#live .log");
+    if (log) log.scrollTop = logScroll;
+    logScroll = null;
+  });
 })();
