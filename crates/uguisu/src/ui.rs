@@ -76,13 +76,7 @@ fn plain_text(html: &str, max_chars: usize) -> String {
             _ => {}
         }
     }
-    let out = out
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'");
+    let out = decode_entities(&out);
     let collapsed = out.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() > max_chars {
         let cut: String = collapsed.chars().take(max_chars).collect();
@@ -1403,45 +1397,7 @@ fn notes_text(html: &str, max_chars: usize) -> String {
     }
     text.push_str(rest);
 
-    // Character references, named and numeric.
-    let mut decoded = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find('&') {
-        decoded.push_str(&rest[..start]);
-        let tail = &rest[start + 1..];
-        let end = tail.find(';').filter(|end| *end <= 8);
-        let replacement = end.and_then(|end| {
-            let name = &tail[..end];
-            let character = match name {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                "nbsp" => Some(' '),
-                _ => {
-                    let number = name.strip_prefix('#')?;
-                    let code = match number.strip_prefix(['x', 'X']) {
-                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                        None => number.parse().ok()?,
-                    };
-                    char::from_u32(code)
-                }
-            }?;
-            Some((character, end))
-        });
-        match replacement {
-            Some((character, end)) => {
-                decoded.push(character);
-                rest = &tail[end + 1..];
-            }
-            None => {
-                decoded.push('&');
-                rest = tail;
-            }
-        }
-    }
-    decoded.push_str(rest);
+    let decoded = decode_entities(&text);
 
     // Tidy: single spaces within a line, at most one empty line in a row.
     let mut out = String::new();
@@ -1459,6 +1415,80 @@ fn notes_text(html: &str, max_chars: usize) -> String {
         out.push_str(&line);
     }
     shorten(&out, max_chars)
+}
+
+/// Decodes HTML character references, named and numeric, in one pass, so that `&amp;lt;`
+/// becomes `&lt;` and not `<`. Unknown or malformed references stay as they are.
+fn decode_entities(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        decoded.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        let end = tail.find(';').filter(|end| *end <= 8);
+        let replacement = end.and_then(|end| {
+            let name = &tail[..end];
+            let character = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                "auml" => Some('ä'),
+                "ouml" => Some('ö'),
+                "uuml" => Some('ü'),
+                "Auml" => Some('Ä'),
+                "Ouml" => Some('Ö'),
+                "Uuml" => Some('Ü'),
+                "szlig" => Some('ß'),
+                "eacute" => Some('é'),
+                "egrave" => Some('è'),
+                "aacute" => Some('á'),
+                "agrave" => Some('à'),
+                "ccedil" => Some('ç'),
+                "ntilde" => Some('ñ'),
+                "hellip" => Some('…'),
+                "ndash" => Some('–'),
+                "mdash" => Some('—'),
+                "lsquo" => Some('‘'),
+                "rsquo" => Some('’'),
+                "sbquo" => Some('‚'),
+                "ldquo" => Some('“'),
+                "rdquo" => Some('”'),
+                "bdquo" => Some('„'),
+                "laquo" => Some('«'),
+                "raquo" => Some('»'),
+                "euro" => Some('€'),
+                "copy" => Some('©'),
+                "reg" => Some('®'),
+                "trade" => Some('™'),
+                "middot" => Some('·'),
+                "bull" => Some('•'),
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => number.parse().ok()?,
+                    };
+                    char::from_u32(code).filter(|c| *c != '\0')
+                }
+            }?;
+            Some((character, end))
+        });
+        match replacement {
+            Some((character, end)) => {
+                decoded.push(character);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                decoded.push('&');
+                rest = tail;
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
 }
 
 fn shorten(text: &str, max_chars: usize) -> String {
@@ -1846,5 +1876,16 @@ mod tests {
             "Hello world alert(1) & more"
         );
         assert_eq!(plain_text("abcdefgh", 4), "abcd…");
+        assert_eq!(
+            plain_text(
+                "Das K&#246;nigreich in der W&#xFC;ste, gr&ouml;&szlig;er",
+                100
+            ),
+            "Das Königreich in der Wüste, größer"
+        );
+        assert_eq!(
+            plain_text("&amp;lt;b&amp;gt; &#0; &bogus;", 100),
+            "&lt;b&gt; &#0; &bogus;"
+        );
     }
 }

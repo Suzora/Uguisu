@@ -5,7 +5,11 @@ Versions follow [semantic versioning](CONTRIBUTING.md#versions).
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- Podcast descriptions in the library and on the add page decode numeric character references
+  such as `&#228;` and common named ones such as `&auml;`, so umlauts and other characters show
+  as they are and not as code. Show notes already did.
 
 ## 0.7.0
 
