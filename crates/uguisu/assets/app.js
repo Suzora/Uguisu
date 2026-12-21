@@ -22,11 +22,34 @@
   });
 
   document.addEventListener("change", function (event) {
-    if (event.target.matches("[data-autosubmit]")) event.target.form.submit();
+    var field = event.target;
+    if (!field.matches("[data-autosubmit]")) return;
+    // A choice that needs more input, such as a custom interval, waits for its button.
+    if (field.value === field.getAttribute("data-autosubmit-skip")) {
+      var next = field.form.querySelector("input:not([type=hidden])");
+      if (next) next.focus();
+      return;
+    }
+    field.form.submit();
   });
 
   document.addEventListener("submit", function (event) {
     var message = event.target.getAttribute("data-confirm");
     if (message && !window.confirm(message)) event.preventDefault();
+  });
+
+  // The live part of the status page replaces itself every few seconds; keep the place in the
+  // log so that reading older lines is not interrupted.
+  var logScroll = null;
+  document.addEventListener("htmx:beforeSwap", function (event) {
+    if (event.detail.target.id !== "live") return;
+    var log = event.detail.target.querySelector(".log");
+    logScroll = log ? log.scrollTop : null;
+  });
+  document.addEventListener("htmx:afterSettle", function () {
+    if (logScroll === null) return;
+    var log = document.querySelector("#live .log");
+    if (log) log.scrollTop = logScroll;
+    logScroll = null;
   });
 })();
