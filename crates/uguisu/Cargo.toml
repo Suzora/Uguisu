@@ -17,7 +17,7 @@ axum = { version = "0.8", features = ["multipart"] }
 blake3.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-maud = "0.27"
+maud = "0.28"
 mime = "0.3"
 serde.workspace = true
 serde_json.workspace = true
